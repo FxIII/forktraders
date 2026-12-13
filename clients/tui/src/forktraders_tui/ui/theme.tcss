@@ -1,0 +1,496 @@
+/* ForkTraders TUI — Lo-Fi Sci-Fi CRT Telemetry Deck Theme */
+
+$bg-screen: #090d0c;
+$bg-panel: #0f1714;
+$bg-panel-alt: #13201b;
+$bg-highlight: #1a2f26;
+$border-dim: #1f3b2f;
+$border-focus: #39ff9c;
+
+$fg-green: #39ff9c;
+$fg-green-dim: #5e8f79;
+$fg-amber: #ffb000;
+$fg-cyan: #40e0d0;
+$fg-red: #ff4d4d;
+$fg-text: #c6f5de;
+
+Screen {
+    background: $bg-screen;
+    color: $fg-green;
+    layers: base overlay;
+}
+
+/* Header Bar */
+HeaderBar {
+    dock: top;
+    height: 1;
+    width: 100%;
+    background: $bg-panel;
+    color: $fg-green;
+    border-bottom: none;
+    padding: 0 1;
+}
+
+/* Tabs */
+TabbedContent {
+    background: $bg-screen;
+    height: 1fr;
+}
+
+Tabs {
+    background: $bg-panel;
+    border-bottom: solid $border-dim;
+    height: 3;
+}
+
+Tab {
+    color: $fg-green-dim;
+    background: $bg-panel;
+    padding: 0 2;
+}
+
+Tab.-active {
+    color: $fg-green;
+    background: $bg-highlight;
+    text-style: bold;
+}
+
+Underline > .underline--bar {
+    color: $fg-green;
+    background: $border-dim;
+}
+
+ContentSwitcher {
+    background: $bg-screen;
+    height: 1fr;
+}
+
+TabPane {
+    padding: 0;
+    background: $bg-screen;
+    height: 1fr;
+}
+
+/* Main Master-Detail Layout */
+#tab-bar {
+    height: 1;
+    width: 100%;
+    background: $bg-panel;
+    border-bottom: none;
+    padding: 0 1;
+}
+
+#tab-bar > .tab-btn,
+#tab-bar > .tab-btn:focus,
+#tab-bar > .tab-btn.-active:focus {
+    height: 1;
+    min-width: 16;
+    border: none;
+    padding: 0 2;
+    margin: 0 1 0 0;
+    background: $bg-panel;
+    color: $fg-green-dim;
+}
+
+#tab-bar > .tab-btn:hover {
+    background: $bg-panel-alt;
+    color: $fg-cyan;
+}
+
+#tab-bar > .tab-btn.-active,
+#tab-bar > .tab-btn.-active:focus {
+    background: $bg-highlight;
+    color: $fg-green;
+    text-style: bold;
+}
+
+#main-body,
+#main-split {
+    height: 1fr;
+    width: 100%;
+    background: $bg-screen;
+}
+
+#right-pane {
+    width: 1fr;
+    height: 100%;
+    background: $bg-screen;
+}
+
+#ops-view {
+    width: 100%;
+    height: 100%;
+    background: $bg-screen;
+}
+
+Footer {
+    background: $bg-panel;
+    color: $fg-green-dim;
+}
+
+Footer > .footer--key {
+    background: $bg-highlight;
+    color: $fg-green;
+    text-style: bold;
+}
+
+Footer > .footer--description {
+    color: $fg-text;
+}
+
+/* Fleet Roster (Left Pane) */
+FleetRoster {
+    width: 30;
+    min-width: 26;
+    max-width: 34;
+    height: 100%;
+    background: $bg-panel;
+    border: solid $border-dim;
+    padding: 0;
+}
+
+FleetRoster:focus-within {
+    border: solid $border-focus;
+}
+
+.panel-header {
+    height: 1;
+    width: 100%;
+    background: $bg-panel-alt;
+    color: $fg-cyan;
+    text-style: bold;
+    padding: 0 1;
+    border-bottom: solid $border-dim;
+}
+
+#fleet-list {
+    height: 1fr;
+    background: $bg-panel;
+    padding: 0;
+}
+
+#fleet-list > ListItem {
+    background: $bg-panel;
+    color: $fg-green;
+    padding: 0 1;
+    height: auto;
+    border-bottom: solid $border-dim;
+}
+
+#fleet-list > ListItem.--highlight {
+    background: $bg-highlight;
+    color: $fg-green;
+}
+
+#fleet-list > ListItem.-selected {
+    background: $bg-highlight;
+    border-left: heavy $fg-green;
+}
+
+/* Ship Bridge */
+ShipBridge {
+    height: auto;
+    width: 100%;
+    background: $bg-panel;
+    border: solid $border-dim;
+    padding: 0 1;
+}
+
+ShipBridge:focus-within {
+    border: solid $border-focus;
+}
+
+#bridge-telemetry {
+    height: auto;
+    padding: 0;
+    color: $fg-green;
+}
+
+#bridge-commands {
+    height: auto;
+    width: 100%;
+    layout: horizontal;
+    margin-top: 1;
+    overflow-x: auto;
+}
+
+#bridge-commands-row-1,
+#bridge-commands-row-2 {
+    height: auto;
+    width: 100%;
+}
+
+.cmd-btn {
+    min-width: 10;
+    height: 1;
+    margin: 0 1 0 0;
+    padding: 0 1;
+    border: none;
+    background: $bg-panel-alt;
+    color: $fg-green;
+}
+
+.cmd-btn:hover {
+    background: $bg-highlight;
+    color: $fg-cyan;
+}
+
+.cmd-btn:focus {
+    background: $bg-highlight;
+    color: $fg-green;
+    text-style: bold reverse;
+}
+
+.cmd-btn:disabled {
+    background: $bg-screen;
+    color: $fg-green-dim;
+    opacity: 0.45;
+}
+
+.cmd-btn.-auto-active {
+    background: $bg-highlight;
+    color: $fg-amber;
+    text-style: bold;
+}
+
+/* Sector Radar */
+SectorRadar {
+    height: 1fr;
+    width: 100%;
+    background: $bg-screen;
+}
+
+#radar-map-pane {
+    width: 48;
+    min-width: 36;
+    height: 100%;
+    background: $bg-panel;
+    border: solid $border-dim;
+    padding: 0;
+}
+
+#radar-map-pane:focus-within {
+    border: solid $border-focus;
+}
+
+#radar-canvas {
+    height: 1fr;
+    width: 100%;
+    padding: 0 1;
+    color: $fg-cyan;
+}
+
+#radar-legend {
+    height: 2;
+    width: 100%;
+    padding: 0 1;
+    background: $bg-panel-alt;
+    color: $fg-green-dim;
+    border-top: solid $border-dim;
+}
+
+#radar-waypoints-pane {
+    width: 1fr;
+    height: 100%;
+    background: $bg-panel;
+    border: solid $border-dim;
+    padding: 0;
+}
+
+#radar-waypoints-pane:focus-within {
+    border: solid $border-focus;
+}
+
+#waypoints-table {
+    height: 1fr;
+    width: 100%;
+    background: $bg-panel;
+}
+
+/* DataTable CRT Styling */
+DataTable {
+    background: $bg-panel;
+    color: $fg-text;
+}
+
+DataTable > .datatable--header {
+    background: $bg-panel-alt;
+    color: $fg-cyan;
+    text-style: bold;
+}
+
+DataTable > .datatable--cursor {
+    background: $bg-highlight;
+    color: $fg-green;
+    text-style: bold;
+}
+
+DataTable > .datatable--hover {
+    background: $bg-panel-alt;
+}
+
+/* Comms Log (Bottom Pane) */
+CommsLog {
+    dock: bottom;
+    height: 8;
+    width: 100%;
+    background: $bg-panel;
+    border: solid $border-dim;
+}
+
+CommsLog:focus-within {
+    border: solid $border-focus;
+}
+
+#comms-log-view {
+    height: 1fr;
+    width: 100%;
+    background: $bg-screen;
+    color: $fg-text;
+    padding: 0 1;
+}
+
+/* Generic CRT Form Controls */
+Input {
+    background: $bg-screen;
+    color: $fg-green;
+    border: solid $border-dim;
+}
+
+Input:focus {
+    border: solid $border-focus;
+}
+
+Select {
+    background: $bg-screen;
+    color: $fg-green;
+    border: solid $border-dim;
+}
+
+Select:focus {
+    border: solid $border-focus;
+}
+
+Button {
+    height: 1;
+    min-width: 10;
+    padding: 0 2;
+    background: $bg-panel-alt;
+    color: $fg-green;
+    border: none;
+}
+
+Button:hover {
+    background: $bg-highlight;
+    color: $fg-cyan;
+}
+
+Button:focus {
+    background: $bg-highlight;
+    color: $fg-green;
+    text-style: bold reverse;
+}
+
+Button.-primary {
+    background: $bg-highlight;
+    color: $fg-green;
+    text-style: bold;
+}
+
+Button.-danger {
+    background: $bg-panel-alt;
+    color: $fg-red;
+}
+
+/* Modals */
+ModalScreen {
+    align: center middle;
+    background: rgba(9, 13, 12, 0.82);
+}
+
+.modal-dialog {
+    width: 68;
+    max-width: 92%;
+    height: auto;
+    max-height: 90%;
+    background: $bg-panel;
+    border: heavy $border-focus;
+    padding: 1 2;
+}
+
+.modal-dialog-narrow {
+    width: 54;
+    max-width: 90%;
+    height: auto;
+    background: $bg-panel;
+    border: heavy $border-focus;
+    padding: 1 2;
+}
+
+.modal-title {
+    width: 100%;
+    color: $fg-cyan;
+    text-style: bold;
+    border-bottom: solid $border-dim;
+    padding-bottom: 1;
+    margin-bottom: 1;
+}
+
+.modal-subtitle {
+    width: 100%;
+    color: $fg-green-dim;
+    margin-bottom: 1;
+}
+
+.modal-label {
+    color: $fg-green;
+    margin-top: 1;
+}
+
+.modal-error {
+    color: $fg-red;
+    height: auto;
+    margin-top: 1;
+}
+
+.modal-actions {
+    width: 100%;
+    height: auto;
+    align: right middle;
+    margin-top: 1;
+}
+
+.modal-actions > Button {
+    margin-left: 1;
+}
+
+.mode-option-btn {
+    width: 100%;
+    height: 3;
+    margin-bottom: 1;
+    content-align: left middle;
+}
+
+.mode-option-btn.-current {
+    border: solid $fg-amber;
+    color: $fg-amber;
+    text-style: bold;
+}
+
+#login-mode-bar {
+    width: 100%;
+    height: auto;
+    margin-bottom: 1;
+}
+
+#login-mode-bar > Button {
+    width: 1fr;
+    margin-right: 1;
+}
+
+#login-mode-bar > Button.-active-mode {
+    background: $bg-highlight;
+    border: solid $fg-green;
+    color: $fg-green;
+    text-style: bold;
+}

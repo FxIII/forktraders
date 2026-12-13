@@ -1,0 +1,361 @@
+"""SectorRadar widget: ASCII 2D coordinate map + selectable waypoint DataTable."""
+
+from __future__ import annotations
+
+import math
+from typing import TYPE_CHECKING, Any
+
+from rich.text import Text
+from textual.app import ComposeResult
+from textual.containers import Horizontal, Vertical
+from textual.message import Message
+from textual.widgets import DataTable, Static
+
+if TYPE_CHECKING:
+    from forktraders_tui.store import StateStore
+
+_WAYPOINT_ICONS: dict[str, tuple[str, str]] = {
+    "PLANET": ("●", "#39ff9c"),
+    "GAS_GIANT": ("◎", "#40e0d0"),
+    "MOON": ("○", "#c6f5de"),
+    "ORBITAL_STATION": ("◈", "#40e0d0"),
+    "JUMP_GATE": ("⬡", "#ffb000"),
+    "ASTEROID": ("✦", "#ffb000"),
+    "ENGINEERED_ASTEROID": ("✦", "#ffb000"),
+    "ASTEROID_FIELD": ("✦", "#ffb000"),
+    "ASTEROID_BASE": ("❖", "#ffb000"),
+    "FUEL_STATION": ("◆", "#39ff9c"),
+    "NEBULA": ("░", "#40e0d0"),
+    "DEBRIS_FIELD": ("×", "#ff4d4d"),
+    "GRAVITY_WELL": ("※", "#ff4d4d"),
+}
+
+
+def _short_wp(symbol: str) -> str:
+    parts = symbol.split("-")
+    return parts[-1] if len(parts) >= 3 else symbol
+
+
+def _distance(x1: float, y1: float, x2: float, y2: float) -> int:
+    return round(math.hypot(x2 - x1, y2 - y1))
+
+
+def render_radar_map(
+    waypoints: list[dict[str, Any]],
+    ships: dict[str, dict[str, Any]],
+    *,
+    selected_waypoint: str | None = None,
+    selected_ship: str | None = None,
+    width: int = 42,
+    height: int = 15,
+) -> Text:
+    """Render an ASCII/Unicode 2D sector radar grid as a Rich `Text` object."""
+    width = max(16, width)
+    height = max(7, height)
+
+    if not waypoints:
+        empty = Text("NO SECTOR TELEMETRY\n\nSelect a ship or refresh system.", style="#5e8f79")
+        return empty
+
+    xs = [float(wp.get("x", 0)) for wp in waypoints]
+    ys = [float(wp.get("y", 0)) for wp in waypoints]
+    min_x, max_x = min(xs), max(xs)
+    min_y, max_y = min(ys), max(ys)
+
+    span_x = max(max_x - min_x, 1.0)
+    span_y = max(max_y - min_y, 1.0)
+    # Add 10% padding so edge waypoints stay cleanly inside the grid
+    pad_x = span_x * 0.1
+    pad_y = span_y * 0.1
+    min_x -= pad_x
+    max_x += pad_x
+    min_y -= pad_y
+    max_y += pad_y
+
+    def to_grid(x: float, y: float) -> tuple[int, int]:
+        gx = round((x - min_x) / (max_x - min_x) * (width - 1))
+        # Flip Y so +Y is up
+        gy = round((max_y - y) / (max_y - min_y) * (height - 1))
+        return max(0, min(width - 1, gx)), max(0, min(height - 1, gy))
+
+    # Background grid with subtle crosshair at origin (0, 0)
+    grid: list[list[tuple[str, str]]] = [
+        [("·", "#162a22") for _ in range(width)] for _ in range(height)
+    ]
+    if min_x <= 0 <= max_x and min_y <= 0 <= max_y:
+        ox, oy = to_grid(0.0, 0.0)
+        for col in range(width):
+            grid[oy][col] = ("─", "#1b3329")
+        for row in range(height):
+            grid[row][ox] = ("│", "#1b3329")
+        grid[oy][ox] = ("┼", "#28503f")
+
+    wp_coords: dict[str, tuple[int, int]] = {}
+    selected_pos: tuple[int, int] | None = None
+
+    for wp in waypoints:
+        sym = str(wp.get("symbol") or "")
+        wp_type = str(wp.get("type") or "")
+        gx, gy = to_grid(float(wp.get("x", 0)), float(wp.get("y", 0)))
+        wp_coords[sym] = (gx, gy)
+        icon, color = _WAYPOINT_ICONS.get(wp_type, ("•", "#39ff9c"))
+        if sym == selected_waypoint:
+            selected_pos = (gx, gy)
+        else:
+            grid[gy][gx] = (icon, color)
+
+    # Overlay ships at their waypoint positions
+    for ship_sym, ship in ships.items():
+        nav = ship.get("nav", {}) if isinstance(ship.get("nav"), dict) else {}
+        wp_sym = str(nav.get("waypointSymbol") or "")
+        pos = wp_coords.get(wp_sym)
+        if pos is None:
+            continue
+        sx, sy = pos
+        if ship_sym == selected_ship:
+            grid[sy][sx] = ("★", "bold #39ff9c")
+        elif grid[sy][sx][0] != "★":
+            grid[sy][sx] = ("▲", "bold #40e0d0")
+
+    # Highlight selected waypoint on top with brackets if room permits
+    if selected_pos is not None and selected_waypoint is not None:
+        sx, sy = selected_pos
+        wp_obj = next((w for w in waypoints if w.get("symbol") == selected_waypoint), None)
+        wp_type = str(wp_obj.get("type") or "") if wp_obj else ""
+        icon, _ = _WAYPOINT_ICONS.get(wp_type, ("•", "#39ff9c"))
+        if grid[sy][sx][0] in ("★", "▲"):
+            icon = grid[sy][sx][0]
+        grid[sy][sx] = (icon, "bold #090d0c on #39ff9c")
+        if sx - 1 >= 0:
+            grid[sy][sx - 1] = ("[", "bold #ffb000")
+        if sx + 1 < width:
+            grid[sy][sx + 1] = ("]", "bold #ffb000")
+
+    out = Text()
+    for r_idx, row in enumerate(grid):
+        for ch, style in row:
+            out.append(ch, style=style)
+        if r_idx < height - 1:
+            out.append("\n")
+    return out
+
+
+class SectorRadar(Horizontal):
+    """Split view with ASCII 2D sector map on the left and selectable waypoint table on the right."""
+
+    class WaypointSelected(Message):
+        """Posted when a waypoint is highlighted or selected in the radar table."""
+
+        def __init__(self, waypoint_symbol: str) -> None:
+            super().__init__()
+            self.waypoint_symbol = waypoint_symbol
+
+    def __init__(self, *, id: str | None = "sector-radar") -> None:
+        super().__init__(id=id)
+        self._system_symbol: str = "---"
+        self._waypoints: list[dict[str, Any]] = []
+        self._ships: dict[str, dict[str, Any]] = {}
+        self._selected_waypoint: str | None = None
+        self._selected_ship: str | None = None
+        self._row_symbols: list[str] = []
+        self._table_signature: tuple[Any, ...] | None = None
+        self._syncing: bool = False
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="radar-map-pane"):
+            yield Static("SECTOR RADAR", id="radar-header", classes="panel-header")
+            yield Static("", id="radar-canvas")
+            yield Static("", id="radar-legend")
+        with Vertical(id="radar-waypoints-pane"):
+            yield Static("WAYPOINTS", id="waypoints-header", classes="panel-header")
+            yield DataTable(id="waypoints-table", cursor_type="row")
+
+    def on_mount(self) -> None:
+        table = self.query_one("#waypoints-table", DataTable)
+        table.add_columns("SYMBOL", "TYPE", "COORDS", "DIST", "TRAITS")
+        self._render_map()
+
+    def update_sector(
+        self,
+        system_symbol: str,
+        waypoints: list[dict[str, Any]],
+        ships: dict[str, dict[str, Any]],
+        *,
+        selected_waypoint: str | None = None,
+        selected_ship: str | None = None,
+    ) -> None:
+        """Update sector waypoints, fleet overlay, and table rows."""
+        self._system_symbol = system_symbol or "---"
+        self._waypoints = list(waypoints)
+        self._ships = dict(ships)
+        self._selected_ship = selected_ship
+        if selected_waypoint is not None:
+            self._selected_waypoint = selected_waypoint
+        elif self._selected_waypoint not in {w.get("symbol") for w in self._waypoints}:
+            self._selected_waypoint = (
+                str(self._waypoints[0]["symbol"])
+                if self._waypoints and self._waypoints[0].get("symbol")
+                else None
+            )
+
+        if not self.is_mounted:
+            return
+
+        self.query_one("#radar-header", Static).update(
+            f"SECTOR RADAR // {self._system_symbol}"
+        )
+        self.query_one("#waypoints-header", Static).update(
+            f"WAYPOINTS ({len(self._waypoints)})"
+        )
+
+        # Active ship coordinates for distance calculation
+        ship_x, ship_y = self._active_ship_coords()
+        sig = (
+            self._system_symbol,
+            tuple(str(w.get("symbol") or "") for w in self._waypoints),
+            ship_x,
+            ship_y,
+        )
+
+        if sig != self._table_signature:
+            self._table_signature = sig
+            self._rebuild_table(ship_x, ship_y)
+        elif self._selected_waypoint and self._selected_waypoint in self._row_symbols:
+            table = self.query_one("#waypoints-table", DataTable)
+            target_row = self._row_symbols.index(self._selected_waypoint)
+            if table.cursor_row != target_row:
+                self._syncing = True
+                try:
+                    with table.prevent(DataTable.RowHighlighted, DataTable.RowSelected):
+                        table.move_cursor(row=target_row)
+                finally:
+                    self._syncing = False
+
+        self._render_map()
+
+    def update_from_store(self, store: StateStore) -> None:
+        """Convenience updater pulling active system, waypoints, and ships from `StateStore`."""
+        selected_ship = store.selected_ship_symbol
+        sys_sym = ""
+        if selected_ship and selected_ship in store.ships:
+            sys_sym = str(store.ships[selected_ship].get("nav", {}).get("systemSymbol") or "")
+        if not sys_sym and store.waypoints:
+            sys_sym = next(iter(store.waypoints))
+        waypoints = store.waypoints.get(sys_sym, [])
+        self.update_sector(
+            sys_sym or "---",
+            waypoints,
+            store.ships,
+            selected_waypoint=store.selected_waypoint_symbol,
+            selected_ship=selected_ship,
+        )
+
+    def _active_ship_coords(self) -> tuple[float | None, float | None]:
+        if not self._selected_ship or self._selected_ship not in self._ships:
+            return (None, None)
+        ship = self._ships[self._selected_ship]
+        wp_sym = ship.get("nav", {}).get("waypointSymbol")
+        for wp in self._waypoints:
+            if wp.get("symbol") == wp_sym:
+                return (float(wp.get("x", 0)), float(wp.get("y", 0)))
+        return (None, None)
+
+    def _rebuild_table(self, ship_x: float | None, ship_y: float | None) -> None:
+        table = self.query_one("#waypoints-table", DataTable)
+        prev_row = table.cursor_coordinate.row if table.row_count > 0 else 0
+        self._syncing = True
+        try:
+            with table.prevent(DataTable.RowHighlighted, DataTable.RowSelected):
+                table.clear(columns=False)
+                self._row_symbols = []
+                for wp in self._waypoints:
+                    sym = str(wp.get("symbol") or "")
+                    wp_type = str(wp.get("type") or "")
+                    x = float(wp.get("x", 0))
+                    y = float(wp.get("y", 0))
+                    dist_str = (
+                        str(_distance(ship_x, ship_y, x, y))
+                        if ship_x is not None and ship_y is not None
+                        else "-"
+                    )
+                    traits_raw = wp.get("traits", [])
+                    trait_names = [
+                        str(t.get("symbol") or "")
+                        for t in traits_raw
+                        if isinstance(t, dict) and t.get("symbol")
+                    ]
+                    traits_str = ", ".join(trait_names[:3])
+                    if len(trait_names) > 3:
+                        traits_str += f" +{len(trait_names) - 3}"
+
+                    self._row_symbols.append(sym)
+                    table.add_row(
+                        _short_wp(sym),
+                        wp_type,
+                        f"({int(x)},{int(y)})",
+                        dist_str,
+                        traits_str,
+                        key=sym,
+                    )
+
+                if self._selected_waypoint and self._selected_waypoint in self._row_symbols:
+                    table.move_cursor(row=self._row_symbols.index(self._selected_waypoint))
+                elif table.row_count > 0:
+                    table.move_cursor(row=min(prev_row, table.row_count - 1))
+        finally:
+            self._syncing = False
+
+    def _render_map(self) -> None:
+        if not self.is_mounted:
+            return
+        canvas = self.query_one("#radar-canvas", Static)
+        legend = self.query_one("#radar-legend", Static)
+
+        map_w = max(24, (canvas.size.width or 44) - 2)
+        map_h = max(10, (canvas.size.height or 16))
+        rendered = render_radar_map(
+            self._waypoints,
+            self._ships,
+            selected_waypoint=self._selected_waypoint,
+            selected_ship=self._selected_ship,
+            width=map_w,
+            height=map_h,
+        )
+        canvas.update(rendered)
+
+        wp_obj = next(
+            (w for w in self._waypoints if w.get("symbol") == self._selected_waypoint),
+            None,
+        )
+        if wp_obj:
+            sym = str(wp_obj.get("symbol") or "---")
+            wp_type = str(wp_obj.get("type") or "---")
+            x, y = int(wp_obj.get("x", 0)), int(wp_obj.get("y", 0))
+            legend_text = Text()
+            legend_text.append("SEL ", style="#5e8f79")
+            legend_text.append(f"{sym} ", style="bold #ffb000")
+            legend_text.append(f"{wp_type} ({x},{y})\n", style="#40e0d0")
+            legend_text.append("★ Ship  ▲ Fleet  ● Planet  ◈ Station  ✦ Ast  ⬡ Gate", style="#5e8f79")
+            legend.update(legend_text)
+        else:
+            legend.update(
+                Text("★ Active Ship  ▲ Fleet  ● Planet  ◈ Station  ✦ Ast  ⬡ Gate", style="#5e8f79")
+            )
+
+    def on_data_table_row_highlighted(self, event: DataTable.RowHighlighted) -> None:
+        if self._syncing:
+            return
+        self._handle_row_event(event.cursor_row)
+
+    def on_data_table_row_selected(self, event: DataTable.RowSelected) -> None:
+        if self._syncing:
+            return
+        self._handle_row_event(event.cursor_row)
+
+    def _handle_row_event(self, row_index: int) -> None:
+        if 0 <= row_index < len(self._row_symbols):
+            wp_sym = self._row_symbols[row_index]
+            if wp_sym != self._selected_waypoint:
+                self._selected_waypoint = wp_sym
+                self._render_map()
+                self.post_message(self.WaypointSelected(wp_sym))

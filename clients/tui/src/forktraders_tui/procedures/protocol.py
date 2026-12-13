@@ -1,0 +1,363 @@
+"""ShipProcedure protocol, ProcedureContext, and per-ship ProcedureRunner."""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import logging
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
+
+from forktraders_tui.events import (
+    ApiErrorEvent,
+    CooldownReady,
+    EventBus,
+    LogMessage,
+    ProcedureStateChanged,
+    ShipArrived,
+    ShipUpdated,
+    TuiEvent,
+)
+
+if TYPE_CHECKING:
+    from forktraders_tui.store import StateStore
+
+logger = logging.getLogger(__name__)
+
+_ROUTED_EVENTS = (ShipArrived, CooldownReady, ShipUpdated, ApiErrorEvent)
+
+
+class ProcedureContext:
+    """Scoped ship view and typed command surface exposed to a `ShipProcedure`."""
+
+    def __init__(
+        self,
+        ship_symbol: str,
+        store: StateStore,
+        event_bus: EventBus,
+    ) -> None:
+        self.ship_symbol = ship_symbol
+        self._store = store
+        self._event_bus = event_bus
+
+    @property
+    def ship(self) -> dict[str, Any]:
+        """Current state dictionary for the bound ship."""
+        return self._store.ships.get(self.ship_symbol, {})
+
+    @property
+    def agent(self) -> dict[str, Any]:
+        """Current authenticated agent dictionary."""
+        return self._store.agent
+
+    @property
+    def waypoints(self) -> list[dict[str, Any]]:
+        """Waypoints in the bound ship's current system."""
+        system_symbol = self.ship.get("nav", {}).get("systemSymbol", "")
+        if not isinstance(system_symbol, str) or not system_symbol:
+            return []
+        return self._store.waypoints.get(system_symbol, [])
+
+    def log(self, message: str, *, level: str = "INFO") -> None:
+        """Append a procedure log line and publish a `LogMessage` event."""
+        formatted = f"[{self.ship_symbol}] {message}"
+        self._store.append_log(formatted)
+        event = LogMessage(
+            message=message,
+            level=level,
+            source=f"PROC:{self.ship_symbol}",
+        )
+        try:
+            loop = asyncio.get_running_loop()
+            loop.create_task(self._event_bus.publish(event))
+        except RuntimeError:
+            pass
+
+    async def refresh(self) -> dict[str, Any] | None:
+        return await self._store.refresh_ship(self.ship_symbol)
+
+    async def orbit(self) -> Any:
+        return await self._store.orbit(self.ship_symbol)
+
+    async def dock(self) -> Any:
+        return await self._store.dock(self.ship_symbol)
+
+    async def navigate(self, waypoint_symbol: str) -> Any:
+        return await self._store.navigate(self.ship_symbol, waypoint_symbol)
+
+    async def warp(self, waypoint_symbol: str) -> Any:
+        return await self._store.warp(self.ship_symbol, waypoint_symbol)
+
+    async def jump(self, waypoint_symbol: str) -> Any:
+        return await self._store.jump(self.ship_symbol, waypoint_symbol)
+
+    async def patch_nav(self, flight_mode: str) -> Any:
+        return await self._store.patch_nav(self.ship_symbol, flight_mode)
+
+    async def extract(self) -> Any:
+        return await self._store.extract(self.ship_symbol)
+
+    async def survey(self) -> Any:
+        return await self._store.survey(self.ship_symbol)
+
+    async def extract_survey(self, survey: dict[str, Any]) -> Any:
+        return await self._store.extract_survey(self.ship_symbol, survey)
+
+    async def siphon(self) -> Any:
+        return await self._store.siphon(self.ship_symbol)
+
+    async def refine(self, produce: str) -> Any:
+        return await self._store.refine(self.ship_symbol, produce)
+
+    async def chart(self) -> Any:
+        return await self._store.chart(self.ship_symbol)
+
+    async def scan_systems(self) -> Any:
+        return await self._store.scan_systems(self.ship_symbol)
+
+    async def scan_waypoints(self) -> Any:
+        return await self._store.scan_waypoints(self.ship_symbol)
+
+    async def scan_ships(self) -> Any:
+        return await self._store.scan_ships(self.ship_symbol)
+
+    async def refuel(
+        self,
+        *,
+        units: int | None = None,
+        from_cargo: bool | None = None,
+    ) -> Any:
+        return await self._store.refuel(
+            self.ship_symbol, units=units, from_cargo=from_cargo
+        )
+
+    async def purchase(self, symbol: str, units: int) -> Any:
+        return await self._store.purchase(self.ship_symbol, symbol, units)
+
+    async def sell(self, symbol: str, units: int) -> Any:
+        return await self._store.sell(self.ship_symbol, symbol, units)
+
+    async def jettison(self, symbol: str, units: int) -> Any:
+        return await self._store.jettison(self.ship_symbol, symbol, units)
+
+    async def transfer(
+        self,
+        trade_symbol: str,
+        units: int,
+        target_ship_symbol: str,
+    ) -> Any:
+        return await self._store.transfer(
+            self.ship_symbol, trade_symbol, units, target_ship_symbol
+        )
+
+    async def negotiate_contract(self) -> Any:
+        return await self._store.negotiate_contract(self.ship_symbol)
+
+    async def deliver_contract(
+        self,
+        contract_id: str,
+        trade_symbol: str,
+        units: int,
+    ) -> Any:
+        return await self._store.deliver_contract(
+            contract_id, self.ship_symbol, trade_symbol, units
+        )
+
+
+@runtime_checkable
+class ShipProcedure(Protocol):
+    """Protocol implemented by per-ship state-machine procedures."""
+
+    name: str
+
+    @property
+    def state_label(self) -> str: ...
+
+    async def on_start(self, ctx: ProcedureContext) -> None: ...
+
+    async def on_event(self, event: TuiEvent, ctx: ProcedureContext) -> None: ...
+
+    async def on_stop(self, ctx: ProcedureContext) -> None: ...
+
+
+@dataclass(slots=True)
+class _ProcedureEntry:
+    ship_symbol: str
+    procedure: ShipProcedure
+    context: ProcedureContext
+    queue: asyncio.Queue[TuiEvent]
+    task: asyncio.Task[None]
+    paused: bool = False
+    last_state_label: str = ""
+
+
+class ProcedureRunner:
+    """Manages at most one active `ShipProcedure` per ship with isolated event queues."""
+
+    def __init__(self, store: StateStore, event_bus: EventBus) -> None:
+        self._store = store
+        self._event_bus = event_bus
+        self._entries: dict[str, _ProcedureEntry] = {}
+        self._unsubscribers = [
+            event_bus.subscribe(event_type, self._on_bus_event)
+            for event_type in _ROUTED_EVENTS
+        ]
+
+    def get_procedure(self, ship_symbol: str) -> ShipProcedure | None:
+        """Return the procedure currently attached to `ship_symbol`, if any."""
+        entry = self._entries.get(ship_symbol)
+        return entry.procedure if entry else None
+
+    def is_active(self, ship_symbol: str) -> bool:
+        """Return True if `ship_symbol` has an attached, unpaused procedure."""
+        entry = self._entries.get(ship_symbol)
+        return bool(entry is not None and not entry.paused)
+
+    def is_paused(self, ship_symbol: str) -> bool:
+        """Return True if `ship_symbol` has a paused procedure."""
+        entry = self._entries.get(ship_symbol)
+        return bool(entry is not None and entry.paused)
+
+    def status_for(self, ship_symbol: str) -> tuple[str | None, str, bool]:
+        """Return `(procedure_name, state_label, active)` for `ship_symbol`."""
+        entry = self._entries.get(ship_symbol)
+        if entry is None:
+            return (None, "MANUAL", False)
+        if entry.paused:
+            return (entry.procedure.name, f"PAUSED ({entry.procedure.state_label})", False)
+        return (entry.procedure.name, entry.procedure.state_label, True)
+
+    async def attach(self, ship_symbol: str, procedure: ShipProcedure) -> None:
+        """Attach `procedure` to `ship_symbol`, replacing any existing procedure."""
+        if ship_symbol in self._entries:
+            await self.detach(ship_symbol)
+
+        ctx = ProcedureContext(ship_symbol, self._store, self._event_bus)
+        queue: asyncio.Queue[TuiEvent] = asyncio.Queue()
+        entry = _ProcedureEntry(
+            ship_symbol=ship_symbol,
+            procedure=procedure,
+            context=ctx,
+            queue=queue,
+            task=asyncio.get_running_loop().create_task(self._run_loop(ship_symbol)),
+            paused=False,
+            last_state_label=procedure.state_label,
+        )
+        self._entries[ship_symbol] = entry
+        await self._emit_state(entry, active=True)
+
+    async def detach(self, ship_symbol: str) -> None:
+        """Detach and stop any procedure attached to `ship_symbol`."""
+        entry = self._entries.pop(ship_symbol, None)
+        if entry is None:
+            return
+
+        entry.task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await entry.task
+
+        try:
+            await entry.procedure.on_stop(entry.context)
+        except Exception:
+            logger.exception("on_stop failed for %s (%s)", ship_symbol, entry.procedure.name)
+
+        await self._event_bus.publish(
+            ProcedureStateChanged(
+                ship_symbol=ship_symbol,
+                procedure_name=entry.procedure.name,
+                state_label="DETACHED",
+                active=False,
+            )
+        )
+
+    async def pause_for_manual(self, ship_symbol: str) -> None:
+        """Pause an active procedure before executing a manual ship command."""
+        entry = self._entries.get(ship_symbol)
+        if entry is None or entry.paused:
+            return
+        entry.paused = True
+        await self._event_bus.publish(
+            ProcedureStateChanged(
+                ship_symbol=ship_symbol,
+                procedure_name=entry.procedure.name,
+                state_label=f"PAUSED ({entry.procedure.state_label})",
+                active=False,
+            )
+        )
+
+    async def resume(self, ship_symbol: str) -> None:
+        """Resume a paused procedure on `ship_symbol`."""
+        entry = self._entries.get(ship_symbol)
+        if entry is None or not entry.paused:
+            return
+        entry.paused = False
+        await self._emit_state(entry, active=True)
+
+    async def shutdown(self) -> None:
+        """Detach all procedures and unsubscribe from the EventBus."""
+        for unsub in self._unsubscribers:
+            unsub()
+        self._unsubscribers.clear()
+        for ship_symbol in list(self._entries.keys()):
+            await self.detach(ship_symbol)
+
+    def _on_bus_event(self, event: TuiEvent) -> None:
+        ship_symbol = getattr(event, "ship_symbol", None)
+        if not isinstance(ship_symbol, str) or not ship_symbol:
+            return
+        entry = self._entries.get(ship_symbol)
+        if entry is None or entry.paused:
+            return
+        entry.queue.put_nowait(event)
+
+    async def _run_loop(self, ship_symbol: str) -> None:
+        # Yield once so self._entries[ship_symbol] is populated before on_start runs.
+        await asyncio.sleep(0)
+        entry = self._entries.get(ship_symbol)
+        if entry is None:
+            return
+
+        try:
+            await entry.procedure.on_start(entry.context)
+            await self._maybe_emit_state_change(entry)
+
+            while True:
+                event = await entry.queue.get()
+                try:
+                    if entry.paused:
+                        continue
+                    await entry.procedure.on_event(event, entry.context)
+                    await self._maybe_emit_state_change(entry)
+                finally:
+                    entry.queue.task_done()
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.exception(
+                "Procedure %s on %s crashed", entry.procedure.name, ship_symbol
+            )
+            entry.context.log(f"Procedure error: {exc}", level="ERROR")
+            await self._event_bus.publish(
+                ProcedureStateChanged(
+                    ship_symbol=ship_symbol,
+                    procedure_name=entry.procedure.name,
+                    state_label=f"ERROR: {exc}",
+                    active=False,
+                )
+            )
+
+    async def _emit_state(self, entry: _ProcedureEntry, *, active: bool) -> None:
+        entry.last_state_label = entry.procedure.state_label
+        await self._event_bus.publish(
+            ProcedureStateChanged(
+                ship_symbol=entry.ship_symbol,
+                procedure_name=entry.procedure.name,
+                state_label=entry.procedure.state_label,
+                active=active,
+            )
+        )
+
+    async def _maybe_emit_state_change(self, entry: _ProcedureEntry) -> None:
+        current_label = entry.procedure.state_label
+        if current_label != entry.last_state_label:
+            await self._emit_state(entry, active=not entry.paused)

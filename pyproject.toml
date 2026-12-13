@@ -1,0 +1,40 @@
+[project]
+name = "forktraders"
+version = "0.1.0"
+description = "SpaceTraders API v2.3.0 compatible server with SurrealDB and pluggable simulation"
+requires-python = ">=3.14"
+dependencies = [
+    "fastapi>=0.115.0",
+    "pydantic>=2.10.0",
+    "pydantic-settings>=2.7.0",
+    "pyjwt>=2.10.0",
+    "python-socketio>=5.12.0",
+    "surrealdb>=1.0.0",
+    "uvicorn[standard]>=0.34.0",
+]
+
+[project.scripts]
+forktraders-cli = "forktraders.cli.main:main"
+
+[dependency-groups]
+dev = [
+    "httpx>=0.28.0",
+    "pytest>=8.3.0",
+    "pytest-asyncio>=0.25.0",
+    "surrealdb[embedded]>=1.0.0",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/forktraders"]
+
+[tool.uv.workspace]
+members = ["clients/tui"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"

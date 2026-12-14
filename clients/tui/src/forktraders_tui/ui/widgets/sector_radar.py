@@ -199,8 +199,8 @@ class SectorRadar(Horizontal):
             return self._page_size
         if self.is_mounted:
             height = self.query_one("#waypoints-table", DataTable).size.height
-            if height > 2:
-                return max(6, height - 1)
+            if height > 3:
+                return max(4, height - 2)
         return 8
 
     def _total_pages(self) -> int:

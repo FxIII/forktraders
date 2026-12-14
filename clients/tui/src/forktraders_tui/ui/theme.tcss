@@ -177,11 +177,13 @@ FleetRoster:focus-within {
 .panel-header {
     height: 1;
     width: 100%;
-    background: $bg-panel-alt;
-    color: $fg-cyan;
+    color: $fg-green;
     text-style: bold;
+    padding: 0;
+}
+
+#radar-header {
     padding: 0 1;
-    border-bottom: solid $border-dim;
 }
 
 #fleet-list {
@@ -307,7 +309,6 @@ SectorRadar {
     padding: 0 1;
     background: $bg-panel-alt;
     color: $fg-green-dim;
-    border-top: solid $border-dim;
 }
 
 #radar-waypoints-pane {
@@ -315,7 +316,7 @@ SectorRadar {
     height: 100%;
     background: $bg-panel;
     border: solid $border-dim;
-    padding: 0;
+    padding: 0 1;
 }
 
 #radar-waypoints-pane:focus-within {

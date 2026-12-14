@@ -40,7 +40,7 @@ class MarketView(Vertical):
     DEFAULT_CSS = """
     MarketView {
         height: 1fr;
-        padding: 0 1;
+        padding: 0;
         background: #090d0c;
         color: #39ff9c;
     }
@@ -48,9 +48,9 @@ class MarketView(Vertical):
     MarketView .section-panel {
         height: 1fr;
         background: #0f1714;
-        border: tall #1f3b2f;
+        border: solid #1f3b2f;
         padding: 0 1;
-        margin-bottom: 1;
+        margin-bottom: 0;
     }
 
     MarketView .section-title {
@@ -206,8 +206,8 @@ class MarketView(Vertical):
             return self._page_size
         if self.is_mounted:
             height = self.query_one(table_id, DataTable).size.height
-            if height > 2:
-                return max(6, height - 1)
+            if height > 3:
+                return max(4, height - 2)
         return default
 
     def _total_pages(self, target: str) -> int:

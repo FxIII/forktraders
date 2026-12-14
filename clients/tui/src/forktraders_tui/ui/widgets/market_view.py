@@ -2,13 +2,29 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
+import math
 from typing import Any
 
+from rich.text import Text
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical
 from textual.message import Message
 from textual.widgets import Button, DataTable, Static
+
+HINT_LETTERS = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+
+
+def _hint_cell(letter: str | None, *, active: bool = False) -> Text:
+    if letter:
+        style = "bold #ffb000" if active else "#4a7360"
+        return Text(f"{letter} ", style=style)
+    return Text("  ")
+
+
+def _with_page(title: str, page: int, total_pages: int) -> str:
+    return f"{title} ({page + 1}/{total_pages})" if total_pages > 1 else title
 
 
 class MarketView(Vertical):
@@ -17,9 +33,8 @@ class MarketView(Vertical):
     BINDINGS = [
         Binding("t", "transfer", "Transfer", show=False),
         Binding("j", "jettison", "Jettison", show=False),
-        Binding("r", "refuel", "Refuel", show=False),
         Binding("b", "buy", "Buy", show=False),
-        Binding("v", "sell", "Sell", show=False),
+        Binding("s", "sell", "Sell", show=False),
     ]
 
     DEFAULT_CSS = """
@@ -139,6 +154,7 @@ class MarketView(Vertical):
         name: str | None = None,
         id: str | None = None,
         classes: str | None = None,
+        page_size: int | None = None,
     ) -> None:
         super().__init__(name=name, id=id, classes=classes)
         self._ship: dict[str, Any] | None = None
@@ -146,34 +162,155 @@ class MarketView(Vertical):
         self._waypoint_symbol: str | None = None
         self._has_ship_present: bool | None = None
         self._cargo_items: list[dict[str, Any]] = []
+        self._visible_cargo_items: list[dict[str, Any]] = []
         self._market_goods: list[dict[str, Any]] = []
+        self._market_keys: list[str] = []
+        self._visible_market_goods: list[dict[str, Any]] = []
         self._live_market: bool = False
+        self._page_size: int | None = page_size
+        self._cargo_page: int = 0
+        self._market_page: int = 0
+        self._cargo_hints: dict[str, str] = {}
+        self._market_hints: dict[str, str] = {}
+        self._active_hint_target: str | None = None
 
     def compose(self) -> ComposeResult:
         with Vertical(classes="section-panel", id="cargo-panel"):
             yield Static("SHIP CARGO // NO SHIP SELECTED", classes="section-title", id="cargo-header")
             yield DataTable(id="cargo-table", cursor_type="row")
             with Horizontal(classes="action-bar", id="cargo-actions"):
-                yield Button("[T] Transfer", id="btn-transfer", disabled=True)
-                yield Button("[J] Jettison", id="btn-jettison", variant="error", disabled=True)
-                yield Button("[R] Refuel", id="btn-refuel", variant="warning", disabled=True)
+                yield Button("[b u #ffb000]S[/]ell", id="btn-sell", variant="primary", disabled=True)
+                yield Button("[b u #ffb000]T[/]ransfer", id="btn-transfer", disabled=True)
+                yield Button("[b u #ffb000]J[/]ettison", id="btn-jettison", variant="error", disabled=True)
 
         with Vertical(classes="section-panel", id="market-panel"):
             yield Static("WAYPOINT MARKET // NONE", classes="section-title", id="market-header")
             yield Static("", id="market-fog-notice", classes="hidden")
             yield DataTable(id="market-table", cursor_type="row")
             with Horizontal(classes="action-bar", id="market-actions"):
-                yield Button("[B] Buy", id="btn-buy", variant="success", disabled=True)
-                yield Button("[V] Sell", id="btn-sell", variant="primary", disabled=True)
+                yield Button("[b u #ffb000]B[/]uy", id="btn-buy", variant="success", disabled=True)
 
     def on_mount(self) -> None:
         cargo_table = self.query_one("#cargo-table", DataTable)
+        cargo_table.add_column("", width=2, key="_hint")
         cargo_table.add_columns("SYMBOL", "UNITS", "NAME")
 
         market_table = self.query_one("#market-table", DataTable)
+        market_table.add_column("", width=2, key="_hint")
         market_table.add_columns("SYMBOL", "KIND", "SUPPLY", "VOL", "BUY (CR)", "SELL (CR)")
 
         self._render_state()
+
+    def _effective_page_size(self, table_id: str, default: int = 8) -> int:
+        if self._page_size is not None and self._page_size > 0:
+            return self._page_size
+        if self.is_mounted:
+            height = self.query_one(table_id, DataTable).size.height
+            if height > 2:
+                return max(6, height - 1)
+        return default
+
+    def _total_pages(self, target: str) -> int:
+        if target == "cargo":
+            page_size = self._effective_page_size("#cargo-table")
+            return max(1, math.ceil(len(self._cargo_items) / page_size))
+        page_size = self._effective_page_size("#market-table")
+        return max(1, math.ceil(len(self._market_goods) / page_size))
+
+    def next_page(self, target: str | None = None) -> tuple[int, int]:
+        """Advance to the next page for `'cargo'` or `'market'` (wrapping to page 1)."""
+        resolved = target if target in ("cargo", "market") else None
+        if resolved is None and self._active_hint_target in ("cargo", "market"):
+            resolved = self._active_hint_target
+        if resolved is None and self.is_mounted:
+            if self.query_one("#cargo-table", DataTable).has_focus:
+                resolved = "cargo"
+            elif self.query_one("#market-table", DataTable).has_focus:
+                resolved = "market"
+        if resolved is None:
+            if self._total_pages("market") > 1:
+                resolved = "market"
+            elif self._total_pages("cargo") > 1:
+                resolved = "cargo"
+            else:
+                resolved = "market"
+
+        total_pages = self._total_pages(resolved)
+        if resolved == "cargo":
+            self._cargo_page = (self._cargo_page + 1) % total_pages
+            current = self._cargo_page + 1
+        else:
+            self._market_page = (self._market_page + 1) % total_pages
+            current = self._market_page + 1
+
+        if self.is_mounted:
+            self._render_state()
+        return (current, total_pages)
+
+    def set_hints(
+        self,
+        target: str = "market",
+        hints: dict[str, str] | None = None,
+        *,
+        predicate: Callable[[dict[str, Any]], bool] | None = None,
+    ) -> dict[str, dict[str, Any]]:
+        """Assign or apply global a..z hints across all pages for `'cargo'` or `'market'`."""
+        self._cargo_hints = {}
+        self._market_hints = {}
+        self._active_hint_target = target
+        result: dict[str, dict[str, Any]] = {}
+
+        if target == "cargo":
+            if hints is not None:
+                for item in self._cargo_items:
+                    sym = str(item.get("symbol") or "")
+                    letter = hints.get(sym)
+                    if letter:
+                        self._cargo_hints[sym] = letter
+                        result[letter] = item
+            else:
+                for idx, item in enumerate(self._cargo_items):
+                    if idx >= len(HINT_LETTERS):
+                        break
+                    if predicate is not None and not predicate(item):
+                        continue
+                    sym = str(item.get("symbol") or "")
+                    if not sym:
+                        continue
+                    letter = HINT_LETTERS[idx]
+                    self._cargo_hints[sym] = letter
+                    result[letter] = item
+        else:
+            if hints is not None:
+                for key, good in zip(self._market_keys, self._market_goods):
+                    sym = str(good.get("symbol") or "")
+                    letter = hints.get(key) or hints.get(sym)
+                    if letter:
+                        self._market_hints[key] = letter
+                        result[letter] = good
+            else:
+                for idx, (key, good) in enumerate(zip(self._market_keys, self._market_goods)):
+                    if idx >= len(HINT_LETTERS):
+                        break
+                    if predicate is not None and not predicate(good):
+                        continue
+                    letter = HINT_LETTERS[idx]
+                    self._market_hints[key] = letter
+                    result[letter] = good
+
+        if self.is_mounted:
+            self._render_state()
+        return result
+
+    def clear_hints(self) -> None:
+        """Remove all active hint badges from cargo and market tables."""
+        if not self._cargo_hints and not self._market_hints and self._active_hint_target is None:
+            return
+        self._cargo_hints = {}
+        self._market_hints = {}
+        self._active_hint_target = None
+        if self.is_mounted:
+            self._render_state()
 
     def update(
         self,
@@ -188,10 +325,81 @@ class MarketView(Vertical):
         self._market = market
         self._waypoint_symbol = waypoint_symbol
         self._has_ship_present = has_ship_present
+        self._sync_data()
         if self.is_mounted:
             self._render_state()
 
+    def _sync_data(self) -> None:
+        ship = self._ship
+        market = self._market
+
+        self._cargo_items = []
+        ship_wp = ""
+        if ship:
+            nav = ship.get("nav", {}) if isinstance(ship.get("nav"), dict) else {}
+            ship_wp = str(nav.get("waypointSymbol") or "-")
+            cargo = ship.get("cargo", {}) if isinstance(ship.get("cargo"), dict) else {}
+            inventory = cargo.get("inventory", [])
+            if isinstance(inventory, list):
+                for item in inventory:
+                    if not isinstance(item, dict):
+                        continue
+                    sym = str(item.get("symbol") or "")
+                    if not sym:
+                        continue
+                    self._cargo_items.append(item)
+
+        self._market_goods = []
+        self._market_keys = []
+        wp_label = (
+            self._waypoint_symbol
+            or (str(market.get("symbol")) if isinstance(market, dict) and market.get("symbol") else "")
+            or ship_wp
+            or "NONE"
+        )
+        trade_goods = (
+            market.get("tradeGoods")
+            if isinstance(market, dict) and isinstance(market.get("tradeGoods"), list)
+            else None
+        )
+        ship_at_market = bool(ship and ship_wp and wp_label and ship_wp == wp_label)
+        if self._has_ship_present is not None:
+            present = self._has_ship_present
+        else:
+            present = bool(trade_goods) or ship_at_market
+        self._live_market = bool(present and trade_goods)
+
+        if market is None:
+            return
+        if not present or not trade_goods:
+            for kind, field_name in (
+                ("EXPORT", "exports"),
+                ("IMPORT", "imports"),
+                ("EXCHANGE", "exchange"),
+            ):
+                entries = market.get(field_name, [])
+                if not isinstance(entries, list):
+                    continue
+                for entry in entries:
+                    if not isinstance(entry, dict):
+                        continue
+                    sym = str(entry.get("symbol") or "")
+                    if not sym:
+                        continue
+                    self._market_goods.append({"symbol": sym, "type": kind})
+                    self._market_keys.append(f"{kind}:{sym}")
+        else:
+            for good in trade_goods:
+                if not isinstance(good, dict):
+                    continue
+                sym = str(good.get("symbol") or "")
+                if not sym:
+                    continue
+                self._market_goods.append(good)
+                self._market_keys.append(sym)
+
     def _render_state(self) -> None:
+        self._sync_data()
         ship = self._ship
         market = self._market
 
@@ -202,8 +410,13 @@ class MarketView(Vertical):
         market_table = self.query_one("#market-table", DataTable)
 
         # --- Ship Cargo ---
-        cargo_table.clear()
-        self._cargo_items = []
+        cargo_page_size = self._effective_page_size("#cargo-table")
+        cargo_total_pages = max(1, math.ceil(len(self._cargo_items) / cargo_page_size))
+        self._cargo_page = min(self._cargo_page, cargo_total_pages - 1)
+        c_start = self._cargo_page * cargo_page_size
+        self._visible_cargo_items = self._cargo_items[c_start : c_start + cargo_page_size]
+
+        prev_cargo_row = cargo_table.cursor_row if cargo_table.row_count > 0 else 0
         ship_sym = ""
         ship_wp = ""
         ship_status = ""
@@ -222,101 +435,126 @@ class MarketView(Vertical):
             fuel_cur = int(fuel.get("current") or 0)
             fuel_cap = int(fuel.get("capacity") or 0)
 
-            cargo_header.update(
+            base_cargo_title = (
                 f"SHIP CARGO // {ship_sym} @ {ship_wp} [{ship_status}] "
                 f"CARGO {units}/{capacity}  FUEL {fuel_cur}/{fuel_cap}"
             )
-            inventory = cargo.get("inventory", [])
-            if isinstance(inventory, list):
-                for item in inventory:
-                    if not isinstance(item, dict):
-                        continue
-                    sym = str(item.get("symbol") or "")
-                    if not sym:
-                        continue
-                    self._cargo_items.append(item)
-                    cargo_table.add_row(
-                        sym,
-                        str(item.get("units", 0)),
-                        str(item.get("name") or sym),
-                        key=sym,
-                    )
+            cargo_header.update(_with_page(base_cargo_title, self._cargo_page, cargo_total_pages))
         else:
             cargo_header.update("SHIP CARGO // NO SHIP SELECTED")
 
+        permanent_cargo = {
+            str(item.get("symbol") or ""): HINT_LETTERS[idx]
+            for idx, item in enumerate(self._cargo_items)
+            if idx < len(HINT_LETTERS) and item.get("symbol")
+        }
+        with cargo_table.prevent(DataTable.RowHighlighted, DataTable.RowSelected):
+            cargo_table.clear()
+            for item in self._visible_cargo_items:
+                sym = str(item.get("symbol") or "")
+                active_hint = self._cargo_hints.get(sym)
+                cargo_table.add_row(
+                    _hint_cell(
+                        active_hint or permanent_cargo.get(sym),
+                        active=active_hint is not None,
+                    ),
+                    sym,
+                    str(item.get("units", 0)),
+                    str(item.get("name") or sym),
+                    key=sym,
+                )
+            if cargo_table.row_count > 0:
+                cargo_table.move_cursor(row=min(prev_cargo_row, cargo_table.row_count - 1))
+
         # --- Waypoint Market ---
-        market_table.clear()
-        self._market_goods = []
+        market_page_size = self._effective_page_size("#market-table")
+        market_total_pages = max(1, math.ceil(len(self._market_goods) / market_page_size))
+        self._market_page = min(self._market_page, market_total_pages - 1)
+        m_start = self._market_page * market_page_size
+        self._visible_market_goods = self._market_goods[m_start : m_start + market_page_size]
+        visible_market_keys = self._market_keys[m_start : m_start + market_page_size]
+
+        prev_market_row = market_table.cursor_row if market_table.row_count > 0 else 0
         wp_label = (
             self._waypoint_symbol
             or (str(market.get("symbol")) if isinstance(market, dict) and market.get("symbol") else "")
             or ship_wp
             or "NONE"
         )
-
-        trade_goods = (
-            market.get("tradeGoods")
-            if isinstance(market, dict) and isinstance(market.get("tradeGoods"), list)
-            else None
-        )
         ship_at_market = bool(ship and ship_wp and wp_label and ship_wp == wp_label)
-        if self._has_ship_present is not None:
-            present = self._has_ship_present
-        else:
-            present = bool(trade_goods) or ship_at_market
 
-        self._live_market = bool(present and trade_goods)
-
-        if market is None:
-            market_header.update(f"WAYPOINT MARKET // {wp_label} [NO MARKET DATA]")
-            fog_notice.update(
-                f"FOG OF WAR: No market telemetry available for {wp_label}. "
-                "Move a ship to a MARKETPLACE waypoint to inspect live prices."
-            )
-            fog_notice.remove_class("hidden")
-        elif not present or not trade_goods:
-            market_header.update(f"WAYPOINT MARKET // {wp_label} [FOG OF WAR]")
-            fog_notice.update(
-                f"FOG OF WAR: No ship present at {wp_label} — live purchase/sell prices "
-                "and trade volume are unavailable. Showing listed exports/imports/exchange only."
-            )
-            fog_notice.remove_class("hidden")
-            for kind, field_name in (
-                ("EXPORT", "exports"),
-                ("IMPORT", "imports"),
-                ("EXCHANGE", "exchange"),
-            ):
-                entries = market.get(field_name, [])
-                if not isinstance(entries, list):
-                    continue
-                for entry in entries:
-                    if not isinstance(entry, dict):
-                        continue
-                    sym = str(entry.get("symbol") or "")
-                    if not sym:
-                        continue
-                    self._market_goods.append({"symbol": sym, "type": kind})
-                    market_table.add_row(sym, kind, "-", "-", "N/A", "N/A", key=f"{kind}:{sym}")
-        else:
-            market_header.update(f"WAYPOINT MARKET // {wp_label} [LIVE]")
-            fog_notice.update("")
-            fog_notice.add_class("hidden")
-            for good in trade_goods:
-                if not isinstance(good, dict):
-                    continue
-                sym = str(good.get("symbol") or "")
-                if not sym:
-                    continue
-                self._market_goods.append(good)
-                market_table.add_row(
-                    sym,
-                    str(good.get("type") or "-"),
-                    str(good.get("supply") or "-"),
-                    str(good.get("tradeVolume") or "-"),
-                    f"{int(good.get('purchasePrice', 0)):,}",
-                    f"{int(good.get('sellPrice', 0)):,}",
-                    key=sym,
+        permanent_market = {
+            key: HINT_LETTERS[idx]
+            for idx, key in enumerate(self._market_keys)
+            if idx < len(HINT_LETTERS)
+        }
+        with market_table.prevent(DataTable.RowHighlighted, DataTable.RowSelected):
+            market_table.clear()
+            if market is None:
+                market_header.update(f"WAYPOINT MARKET // {wp_label} [NO MARKET DATA]")
+                fog_notice.update(
+                    f"FOG OF WAR: No market telemetry available for {wp_label}. "
+                    "Move a ship to a MARKETPLACE waypoint to inspect live prices."
                 )
+                fog_notice.remove_class("hidden")
+            elif not self._live_market:
+                market_header.update(
+                    _with_page(
+                        f"WAYPOINT MARKET // {wp_label} [FOG OF WAR]",
+                        self._market_page,
+                        market_total_pages,
+                    )
+                )
+                fog_notice.update(
+                    f"FOG OF WAR: No ship present at {wp_label} — live purchase/sell prices "
+                    "and trade volume are unavailable. Showing listed exports/imports/exchange only."
+                )
+                fog_notice.remove_class("hidden")
+                for key, good in zip(visible_market_keys, self._visible_market_goods):
+                    sym = str(good.get("symbol") or "")
+                    kind = str(good.get("type") or "-")
+                    active_hint = self._market_hints.get(key)
+                    market_table.add_row(
+                        _hint_cell(
+                            active_hint or permanent_market.get(key),
+                            active=active_hint is not None,
+                        ),
+                        sym,
+                        kind,
+                        "-",
+                        "-",
+                        "N/A",
+                        "N/A",
+                        key=key,
+                    )
+            else:
+                market_header.update(
+                    _with_page(
+                        f"WAYPOINT MARKET // {wp_label} [LIVE]",
+                        self._market_page,
+                        market_total_pages,
+                    )
+                )
+                fog_notice.update("")
+                fog_notice.add_class("hidden")
+                for key, good in zip(visible_market_keys, self._visible_market_goods):
+                    sym = str(good.get("symbol") or "")
+                    active_hint = self._market_hints.get(key)
+                    market_table.add_row(
+                        _hint_cell(
+                            active_hint or permanent_market.get(key),
+                            active=active_hint is not None,
+                        ),
+                        sym,
+                        str(good.get("type") or "-"),
+                        str(good.get("supply") or "-"),
+                        str(good.get("tradeVolume") or "-"),
+                        f"{int(good.get('purchasePrice', 0)):,}",
+                        f"{int(good.get('sellPrice', 0)):,}",
+                        key=key,
+                    )
+            if market_table.row_count > 0:
+                market_table.move_cursor(row=min(prev_market_row, market_table.row_count - 1))
 
         # --- Button Enablement ---
         has_cargo = bool(ship and self._cargo_items)
@@ -325,7 +563,6 @@ class MarketView(Vertical):
 
         self.query_one("#btn-transfer", Button).disabled = not has_cargo
         self.query_one("#btn-jettison", Button).disabled = not has_cargo
-        self.query_one("#btn-refuel", Button).disabled = not is_docked
         self.query_one("#btn-buy", Button).disabled = not (
             can_trade and bool(self._market_goods) and cargo_free > 0
         )
@@ -336,8 +573,10 @@ class MarketView(Vertical):
             return None
         table = self.query_one("#cargo-table", DataTable)
         idx = table.cursor_row
-        if 0 <= idx < len(self._cargo_items):
-            return self._cargo_items[idx]
+        if 0 <= idx < len(self._visible_cargo_items):
+            return self._visible_cargo_items[idx]
+        if self._visible_cargo_items:
+            return self._visible_cargo_items[0]
         return self._cargo_items[0]
 
     def _selected_market_good(self) -> dict[str, Any] | None:
@@ -345,8 +584,10 @@ class MarketView(Vertical):
             return None
         table = self.query_one("#market-table", DataTable)
         idx = table.cursor_row
-        if 0 <= idx < len(self._market_goods):
-            return self._market_goods[idx]
+        if 0 <= idx < len(self._visible_market_goods):
+            return self._visible_market_goods[idx]
+        if self._visible_market_goods:
+            return self._visible_market_goods[0]
         return self._market_goods[0]
 
     def _cargo_units_for(self, trade_symbol: str) -> int:

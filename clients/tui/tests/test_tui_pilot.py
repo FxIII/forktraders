@@ -9,12 +9,13 @@ from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
-from textual.widgets import ContentSwitcher, Input
+from textual.widgets import ContentSwitcher, Input, Static
 
 from forktraders_tui.app import ForkTradersTuiApp
 from forktraders_tui.config import ProfileStore, TuiProfile
 from forktraders_tui.events import EventBus, SocketDeparture
 from forktraders_tui.ui.modals.amount_modal import AmountModal
+from forktraders_tui.ui.modals.confirm_modal import ConfirmModal
 from forktraders_tui.ui.modals.flight_mode_modal import FlightModeModal
 from forktraders_tui.ui.modals.login_modal import LoginModal
 from forktraders_tui.ui.modals.procedure_modal import ProcedureModal
@@ -243,6 +244,13 @@ def _make_mock_client() -> AsyncMock:
     client.repair_ship = AsyncMock(
         side_effect=lambda sym: {"agent": copy.deepcopy(agent), "ship": copy.deepcopy(ships[sym])}
     )
+    client.get_scrap = AsyncMock(return_value={"transaction": {"totalPrice": 15000}})
+    client.scrap_ship = AsyncMock(
+        side_effect=lambda sym: {"agent": copy.deepcopy(agent), "transaction": {"totalPrice": 15000}}
+    )
+    client.transfer = AsyncMock(
+        side_effect=lambda sym, trade_sym, units, target: {"cargo": copy.deepcopy(ships[sym]["cargo"])}
+    )
 
     return client
 
@@ -329,13 +337,13 @@ async def test_ship_waypoint_selection_and_bridge_commands() -> None:
         assert app.store.selected_ship_symbol == "TESTER-1"
         assert app.store.selected_waypoint_symbol == "X1-TEST-B2"
 
-        # Orbit (o), Navigate (n), Extract (e), Dock (d)
+        # Orbit (o), Navigate (#cmd-navigate button), Extract (e), Dock (d)
         await pilot.press("o")
         await pilot.pause()
         client.orbit.assert_awaited_once_with("TESTER-1")
         assert app.store.ships["TESTER-1"]["nav"]["status"] == "IN_ORBIT"
 
-        await pilot.press("n")
+        await pilot.click("#cmd-navigate")
         await pilot.pause()
         client.navigate.assert_awaited_once_with("TESTER-1", "X1-TEST-B2")
         assert app.store.ships["TESTER-1"]["nav"]["waypointSymbol"] == "X1-TEST-B2"
@@ -508,3 +516,320 @@ def test_zero_forktraders_server_imports_in_tui_src() -> None:
                     violations.append(f"{path}: from {mod} import ...")
 
     assert violations == [], f"Forbidden server imports found: {violations}"
+
+
+@pytest.mark.asyncio
+async def test_navigate_chord_including_page_2_hint_without_turning_page() -> None:
+    client = _make_mock_client()
+    many_waypoints = [
+        {
+            "symbol": f"X1-TEST-W{i}",
+            "type": "PLANET" if i == 1 else "ASTEROID",
+            "x": i * 5,
+            "y": i * 3,
+            "traits": [{"symbol": "MARKETPLACE"}] if i == 1 else [],
+        }
+        for i in range(1, 9)
+    ]
+    # Place TESTER-1 in orbit at X1-TEST-W1
+    base_ships = await client.get_my_ships()
+    base_ships[0]["nav"]["waypointSymbol"] = "X1-TEST-W1"
+    base_ships[0]["nav"]["status"] = "IN_ORBIT"
+    client.get_my_ships = AsyncMock(side_effect=lambda: copy.deepcopy(base_ships))
+    client.get_waypoints = AsyncMock(side_effect=lambda _sys: copy.deepcopy(many_waypoints))
+
+    profile = TuiProfile(base_url="http://localhost:8080", token="jwt-123", agent_symbol="TESTER")
+    app = ForkTradersTuiApp(profile=profile, client=client, auto_connect_socket=False)
+
+    async with app.run_test(size=(140, 42)) as pilot:
+        await pilot.pause()
+        radar = app.query_one("#sector-radar", SectorRadar)
+        radar._page_size = 4
+        radar.update_from_store(app.store)
+        await pilot.pause()
+
+        # Page 1 has W1 (current, fixed 'a', excluded), W2 (b), W3 (c), W4 (d).
+        # Page 2 has W5 (e), W6 (f), W7 (g), W8 (h).
+        await pilot.press("n")
+        await pilot.pause()
+        assert app._chord_state == "CHOOSING_TARGET"
+        bar = app.query_one("#command-bar", Static)
+        assert "NAVIGATE" in str(bar.render())
+        assert "1/2" in str(bar.render())
+
+        # Press 'e' (on page 2) directly without pressing Space
+        await pilot.press("e")
+        await pilot.pause()
+        client.navigate.assert_awaited_once_with("TESTER-1", "X1-TEST-W5")
+        assert app._chord_state == "IDLE"
+        assert radar._hints == {}
+
+
+@pytest.mark.asyncio
+async def test_space_pagination_wraps_1_of_2_to_2_of_2_to_1_of_2() -> None:
+    client = _make_mock_client()
+    many_waypoints = [
+        {"symbol": f"X1-TEST-W{i}", "type": "ASTEROID", "x": i * 5, "y": 0, "traits": []}
+        for i in range(1, 9)
+    ]
+    client.get_waypoints = AsyncMock(side_effect=lambda _sys: copy.deepcopy(many_waypoints))
+
+    profile = TuiProfile(base_url="http://localhost:8080", token="jwt-123", agent_symbol="TESTER")
+    app = ForkTradersTuiApp(profile=profile, client=client, auto_connect_socket=False)
+
+    async with app.run_test(size=(140, 42)) as pilot:
+        await pilot.pause()
+        radar = app.query_one("#sector-radar", SectorRadar)
+        radar._page_size = 4
+        radar.update_from_store(app.store)
+        await pilot.pause()
+
+        header = radar.query_one("#waypoints-header", Static)
+        assert "(1/2)" in str(header.render())
+
+        await pilot.press("space")
+        await pilot.pause()
+        assert "(2/2)" in str(header.render())
+
+        await pilot.press("space")
+        await pilot.pause()
+        assert "(1/2)" in str(header.render())
+
+        # Also test Space while in an active chord
+        await pilot.press("n")
+        await pilot.pause()
+        bar = app.query_one("#command-bar", Static)
+        assert "pag 1/2" in str(bar.render())
+
+        await pilot.press("space")
+        await pilot.pause()
+        assert "pag 2/2" in str(bar.render())
+
+        await pilot.press("space")
+        await pilot.pause()
+        assert "pag 1/2" in str(bar.render())
+
+        await pilot.press("escape")
+        await pilot.pause()
+        assert app._chord_state == "IDLE"
+
+
+@pytest.mark.asyncio
+async def test_market_buy_chord_bam_and_ban_shortcuts() -> None:
+    client = _make_mock_client()
+    profile = TuiProfile(base_url="http://localhost:8080", token="jwt-123", agent_symbol="TESTER")
+    app = ForkTradersTuiApp(profile=profile, client=client, auto_connect_socket=False)
+
+    async with app.run_test(size=(140, 42)) as pilot:
+        await pilot.pause()
+        await pilot.press("2")
+        await pilot.pause()
+
+        # bam<Enter>: Buy -> 'a' (FUEL) -> 'm' (Max = 30 free cargo) -> Enter
+        await pilot.press("b")
+        await pilot.pause()
+        assert app._chord_state == "CHOOSING_TARGET"
+
+        await pilot.press("a")
+        await pilot.pause()
+        assert isinstance(app.screen, AmountModal)
+
+        await pilot.press("m")
+        await pilot.pause()
+        assert app.screen.query_one("#amount-input", Input).value == "30"
+
+        await pilot.press("enter")
+        await pilot.pause()
+        assert not isinstance(app.screen, AmountModal)
+        client.purchase.assert_awaited_with("TESTER-1", "FUEL", 30)
+
+        # ban<Enter>: Buy -> 'a' (FUEL) -> 'n' (Min = 1) -> Enter
+        await pilot.press("b")
+        await pilot.pause()
+        await pilot.press("a")
+        await pilot.pause()
+        assert isinstance(app.screen, AmountModal)
+
+        await pilot.press("m")
+        await pilot.pause()
+        await pilot.press("n")
+        await pilot.pause()
+        assert app.screen.query_one("#amount-input", Input).value == "1"
+
+        await pilot.press("enter")
+        await pilot.pause()
+        assert not isinstance(app.screen, AmountModal)
+        client.purchase.assert_awaited_with("TESTER-1", "FUEL", 1)
+        assert client.purchase.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_tab_keys_1_to_4_interrupt_active_chord() -> None:
+    client = _make_mock_client()
+    profile = TuiProfile(base_url="http://localhost:8080", token="jwt-123", agent_symbol="TESTER")
+    app = ForkTradersTuiApp(profile=profile, client=client, auto_connect_socket=False)
+
+    async with app.run_test(size=(140, 42)) as pilot:
+        await pilot.pause()
+        switcher = app.query_one("#right-pane", ContentSwitcher)
+        radar = app.query_one("#sector-radar", SectorRadar)
+
+        # Start navigate chord on ops-view, then interrupt with '2'
+        await pilot.press("n")
+        await pilot.pause()
+        assert app._chord_state == "CHOOSING_TARGET"
+        assert radar._hints != {}
+
+        await pilot.press("2")
+        await pilot.pause()
+        assert switcher.current == "market-view"
+        assert app._chord_state == "IDLE"
+        assert radar._hints == {}
+
+        # Start buy chord on market-view, then interrupt with '4'
+        await pilot.press("b")
+        await pilot.pause()
+        assert app._chord_state == "CHOOSING_TARGET"
+
+        await pilot.press("4")
+        await pilot.pause()
+        assert switcher.current == "shipyard-view"
+        assert app._chord_state == "IDLE"
+
+
+@pytest.mark.asyncio
+async def test_shipyard_scrap_uppercase_X_confirm_y_and_n() -> None:
+    client = _make_mock_client()
+    profile = TuiProfile(base_url="http://localhost:8080", token="jwt-123", agent_symbol="TESTER")
+    app = ForkTradersTuiApp(profile=profile, client=client, auto_connect_socket=False)
+
+    async with app.run_test(size=(140, 42)) as pilot:
+        await pilot.pause()
+        await pilot.press("4")
+        await pilot.pause()
+
+        # Lowercase 'x' must NOT trigger scrap or confirmation
+        await pilot.press("x")
+        await pilot.pause()
+        assert app._chord_state == "IDLE"
+        client.scrap_ship.assert_not_awaited()
+
+        # Uppercase 'X' opens ConfirmModal, 'n' cancels
+        await pilot.press("X")
+        await pilot.pause()
+        assert isinstance(app.screen, ConfirmModal)
+
+        await pilot.press("n")
+        await pilot.pause()
+        assert not isinstance(app.screen, ConfirmModal)
+        client.scrap_ship.assert_not_awaited()
+
+        # Uppercase 'X' followed by 'y' executes scrap_ship
+        await pilot.press("X")
+        await pilot.pause()
+        assert isinstance(app.screen, ConfirmModal)
+
+        await pilot.press("y")
+        await pilot.pause()
+        assert not isinstance(app.screen, ConfirmModal)
+        client.scrap_ship.assert_awaited_once_with("TESTER-1")
+
+
+@pytest.mark.asyncio
+async def test_fleet_chord_f_plus_hint_switches_ship() -> None:
+    client = _make_mock_client()
+    profile = TuiProfile(base_url="http://localhost:8080", token="jwt-123", agent_symbol="TESTER")
+    app = ForkTradersTuiApp(profile=profile, client=client, auto_connect_socket=False)
+
+    async with app.run_test(size=(140, 42)) as pilot:
+        await pilot.pause()
+        assert app.store.selected_ship_symbol == "TESTER-1"
+        fleet = app.query_one("#fleet-roster", FleetRoster)
+
+        await pilot.press("f")
+        await pilot.pause()
+        assert app._chord_state == "CHOOSING_TARGET"
+        assert fleet._hints == {"TESTER-1": "a", "TESTER-2": "b"}
+
+        await pilot.press("b")
+        await pilot.pause()
+        await pilot.pause()
+        assert app.store.selected_ship_symbol == "TESTER-2"
+        assert app._chord_state == "IDLE"
+        assert fleet._hints == {}
+
+
+@pytest.mark.asyncio
+async def test_global_bridge_keys_and_navigate_from_market_tab() -> None:
+    client = _make_mock_client()
+    profile = TuiProfile(base_url="http://localhost:8080", token="jwt-123", agent_symbol="TESTER")
+    app = ForkTradersTuiApp(profile=profile, client=client, auto_connect_socket=False)
+
+    async with app.run_test(size=(140, 42)) as pilot:
+        await pilot.pause()
+        switcher = app.query_one("#right-pane", ContentSwitcher)
+        radar = app.query_one("#sector-radar", SectorRadar)
+
+        await pilot.press("2")
+        await pilot.pause()
+        assert switcher.current == "market-view"
+
+        await pilot.press("o")
+        await pilot.pause()
+        client.orbit.assert_awaited_once_with("TESTER-1")
+
+        await pilot.press("y")
+        await pilot.pause()
+        client.survey.assert_awaited_once_with("TESTER-1")
+
+        await pilot.press("d")
+        await pilot.pause()
+        client.dock.assert_awaited_once_with("TESTER-1")
+
+        await pilot.press("r")
+        await pilot.pause()
+        client.refuel.assert_awaited_once_with("TESTER-1", units=None, from_cargo=None)
+
+        await pilot.press("j")
+        await pilot.pause()
+        assert isinstance(app.screen, AmountModal)
+        await pilot.press("escape")
+        await pilot.pause()
+
+        await pilot.press("n")
+        await pilot.pause()
+        assert switcher.current == "ops-view"
+        assert app._chord_state == "CHOOSING_TARGET"
+        assert radar._hints != {}
+
+
+@pytest.mark.asyncio
+async def test_contracts_and_shipyard_conflict_free_keys() -> None:
+    client = _make_mock_client()
+    profile = TuiProfile(base_url="http://localhost:8080", token="jwt-123", agent_symbol="TESTER")
+    app = ForkTradersTuiApp(profile=profile, client=client, auto_connect_socket=False)
+
+    async with app.run_test(size=(140, 42)) as pilot:
+        await pilot.pause()
+
+        await pilot.press("3")
+        await pilot.pause()
+        await pilot.press("v")
+        await pilot.pause()
+        client.accept_contract.assert_awaited_once_with("contract-1")
+
+        await pilot.press("l")
+        await pilot.pause()
+        assert isinstance(app.screen, AmountModal)
+        await pilot.press("escape")
+        await pilot.pause()
+
+        await pilot.press("4")
+        await pilot.pause()
+        await pilot.press("v")
+        await pilot.pause()
+        client.get_repair.assert_awaited_once_with("TESTER-1")
+
+        await pilot.press("h")
+        await pilot.pause()
+        client.repair_ship.assert_awaited_once_with("TESTER-1")

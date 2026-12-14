@@ -15,22 +15,22 @@ if TYPE_CHECKING:
     from forktraders_tui.store import StateStore
 
 _COMMANDS_ROW_1: tuple[tuple[str, str], ...] = (
-    ("orbit", "[O] Orbit"),
-    ("dock", "[D] Dock"),
-    ("navigate", "[N] Nav"),
-    ("mode", "[M] Mode"),
-    ("extract", "[E] Extract"),
-    ("survey", "[S] Survey"),
-    ("siphon", "[P] Siphon"),
+    ("orbit", "[b u #ffb000]O[/]rbit"),
+    ("dock", "[b u #ffb000]D[/]ock"),
+    ("navigate", "[b u #ffb000]N[/]av"),
+    ("mode", "[b u #ffb000]M[/]ode"),
+    ("extract", "[b u #ffb000]E[/]xtract"),
+    ("survey", "Surve[b u #ffb000]y[/]"),
+    ("siphon", "Si[b u #ffb000]p[/]hon"),
 )
 
 _COMMANDS_ROW_2: tuple[tuple[str, str], ...] = (
-    ("refuel", "[R] Refuel"),
-    ("chart", "[C] Chart"),
-    ("scan", "[X] Scan"),
-    ("warp", "[W] Warp"),
-    ("jump", "[J] Jump"),
-    ("procedure", "[A] Procedure"),
+    ("refuel", "[b u #ffb000]R[/]efuel"),
+    ("chart", "[b u #ffb000]C[/]hart"),
+    ("scan", "Scan \\[[b u #ffb000]x[/]]"),
+    ("warp", "[b u #ffb000]W[/]arp"),
+    ("jump", "Jump \\[[b u #ffb000]z[/]]"),
+    ("procedure", "Proc \\[[b u #ffb000]a[/]]"),
 )
 
 

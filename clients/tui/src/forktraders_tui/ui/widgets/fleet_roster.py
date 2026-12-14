@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import UTC, datetime
+import math
 from typing import TYPE_CHECKING, Any
 
 from rich.text import Text
@@ -14,6 +16,8 @@ from textual.widgets import ListItem, ListView, Static
 if TYPE_CHECKING:
     from forktraders_tui.procedures.protocol import ProcedureRunner
     from forktraders_tui.store import StateStore
+
+HINT_LETTERS = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
 
 
 def _parse_iso(value: Any) -> datetime | None:
@@ -52,6 +56,8 @@ def _format_ship_entry(
     transit_sec: int = 0,
     cooldown_sec: int = 0,
     auto_status: tuple[str | None, str, bool] | None = None,
+    hint: str | None = None,
+    hint_active: bool = False,
 ) -> Text:
     symbol = str(ship.get("symbol") or "UNKNOWN")
     nav = ship.get("nav", {}) if isinstance(ship.get("nav"), dict) else {}
@@ -82,7 +88,12 @@ def _format_ship_entry(
         mode_badge, mode_color = "[MAN]", "#5e8f79"
 
     text = Text()
-    # Line 1: Symbol + [MAN]/[AUTO]
+    # Line 1: Fixed 2-char hint prefix + Symbol + [MAN]/[AUTO]
+    if hint:
+        hint_style = "bold #ffb000" if hint_active else "#4a7360"
+        text.append(f"{hint} ", style=hint_style)
+    else:
+        text.append("  ")
     text.append(symbol, style="bold #39ff9c")
     text.append(" ")
     text.append(mode_badge, style=mode_color)
@@ -124,11 +135,12 @@ class ShipRosterItem(ListItem):
     """Single ship row inside `FleetRoster`."""
 
     def __init__(self, ship_symbol: str, renderable: Text) -> None:
-        super().__init__(Static(renderable, classes="roster-item-label"))
+        self._label = Static(renderable, classes="roster-item-label")
+        super().__init__(self._label)
         self.ship_symbol = ship_symbol
 
     def set_content(self, renderable: Text) -> None:
-        self.query_one(".roster-item-label", Static).update(renderable)
+        self._label.update(renderable)
 
 
 class FleetRoster(Vertical):
@@ -141,15 +153,86 @@ class FleetRoster(Vertical):
             super().__init__()
             self.ship_symbol = ship_symbol
 
-    def __init__(self, *, id: str | None = "fleet-roster") -> None:
+    def __init__(
+        self,
+        *,
+        id: str | None = "fleet-roster",
+        page_size: int | None = None,
+    ) -> None:
         super().__init__(id=id)
+        self._ships: dict[str, dict[str, Any]] = {}
         self._ship_order: list[str] = []
+        self._visible_ship_order: list[str] = []
+        self._transit_map: dict[str, int] = {}
+        self._cooldown_map: dict[str, int] = {}
+        self._auto_map: dict[str, tuple[str | None, str, bool]] = {}
         self._selected_symbol: str | None = None
+        self._page_size: int | None = page_size
+        self._page: int = 0
+        self._hints: dict[str, str] = {}
         self._syncing: bool = False
 
     def compose(self) -> ComposeResult:
-        yield Static("FLEET ROSTER", classes="panel-header")
+        yield Static("FLEET ROSTER", id="fleet-header", classes="panel-header")
         yield ListView(id="fleet-list")
+
+    def _effective_page_size(self) -> int:
+        if self._page_size is not None and self._page_size > 0:
+            return self._page_size
+        if self.is_mounted:
+            height = self.query_one("#fleet-list", ListView).size.height
+            if height > 4:
+                return max(6, height // 4)
+        return 6
+
+    def _total_pages(self) -> int:
+        page_size = self._effective_page_size()
+        return max(1, math.ceil(len(self._ship_order) / page_size))
+
+    def next_page(self) -> tuple[int, int]:
+        """Advance to the next fleet roster page (wrapping to page 1)."""
+        total_pages = self._total_pages()
+        self._page = (self._page + 1) % total_pages
+        if self.is_mounted:
+            self._render_fleet()
+        return (self._page + 1, total_pages)
+
+    def set_hints(
+        self,
+        hints: dict[str, str] | None = None,
+        *,
+        predicate: Callable[[dict[str, Any]], bool] | None = None,
+    ) -> dict[str, str]:
+        """Assign or apply global a..z hints across all pages and return `{letter: ship_symbol}`."""
+        if hints is not None:
+            self._hints = {
+                sym: letter for sym, letter in hints.items() if sym in self._ships
+            }
+        else:
+            assigned: dict[str, str] = {}
+            for idx, sym in enumerate(self._ship_order):
+                if idx >= len(HINT_LETTERS):
+                    break
+                ship = self._ships.get(sym)
+                if ship is None:
+                    continue
+                if predicate is not None and not predicate(ship):
+                    continue
+                assigned[sym] = HINT_LETTERS[idx]
+            self._hints = assigned
+
+        if self.is_mounted:
+            self._render_fleet()
+
+        return {letter: sym for sym, letter in self._hints.items()}
+
+    def clear_hints(self) -> None:
+        """Remove all active fleet roster hint badges."""
+        if not self._hints:
+            return
+        self._hints = {}
+        if self.is_mounted:
+            self._render_fleet()
 
     def update_fleet(
         self,
@@ -161,29 +244,55 @@ class FleetRoster(Vertical):
         auto_statuses: dict[str, tuple[str | None, str, bool]] | None = None,
     ) -> None:
         """Refresh the ship list in-place while preserving selection and focus."""
+        self._ships = dict(ships)
+        self._ship_order = list(ships.keys())
+        self._transit_map = dict(transit_seconds or {})
+        self._cooldown_map = dict(cooldown_seconds or {})
+        self._auto_map = dict(auto_statuses or {})
+        self._selected_symbol = selected_symbol
+
         if not self.is_mounted:
             return
+        self._render_fleet()
 
-        transit_map = transit_seconds or {}
-        cooldown_map = cooldown_seconds or {}
-        auto_map = auto_statuses or {}
+    def _render_fleet(self) -> None:
+        page_size = self._effective_page_size()
+        total_pages = max(1, math.ceil(len(self._ship_order) / page_size))
+        self._page = min(self._page, total_pages - 1)
+        start = self._page * page_size
+        visible_symbols = self._ship_order[start : start + page_size]
 
-        symbols = list(ships.keys())
+        header = self.query_one("#fleet-header", Static)
+        header_text = (
+            f"FLEET ROSTER ({self._page + 1}/{total_pages})"
+            if total_pages > 1
+            else "FLEET ROSTER"
+        )
+        header.update(header_text)
+
         list_view = self.query_one("#fleet-list", ListView)
-        self._selected_symbol = selected_symbol
+        selected_symbol = self._selected_symbol
+        permanent_letters = {
+            sym: HINT_LETTERS[idx]
+            for idx, sym in enumerate(self._ship_order)
+            if idx < len(HINT_LETTERS)
+        }
 
         self._syncing = True
         try:
             with list_view.prevent(ListView.Highlighted, ListView.Selected):
-                if symbols != self._ship_order:
-                    self._ship_order = symbols
+                if visible_symbols != self._visible_ship_order:
+                    self._visible_ship_order = visible_symbols
                     list_view.clear()
-                    for sym in symbols:
+                    for sym in visible_symbols:
+                        active_hint = self._hints.get(sym)
                         renderable = _format_ship_entry(
-                            ships[sym],
-                            transit_sec=transit_map.get(sym, 0),
-                            cooldown_sec=cooldown_map.get(sym, 0),
-                            auto_status=auto_map.get(sym),
+                            self._ships[sym],
+                            transit_sec=self._transit_map.get(sym, 0),
+                            cooldown_sec=self._cooldown_map.get(sym, 0),
+                            auto_status=self._auto_map.get(sym),
+                            hint=active_hint or permanent_letters.get(sym),
+                            hint_active=active_hint is not None,
                         )
                         item = ShipRosterItem(sym, renderable)
                         if sym == selected_symbol:
@@ -194,17 +303,20 @@ class FleetRoster(Vertical):
                         if not isinstance(item, ShipRosterItem):
                             continue
                         sym = item.ship_symbol
+                        active_hint = self._hints.get(sym)
                         renderable = _format_ship_entry(
-                            ships[sym],
-                            transit_sec=transit_map.get(sym, 0),
-                            cooldown_sec=cooldown_map.get(sym, 0),
-                            auto_status=auto_map.get(sym),
+                            self._ships[sym],
+                            transit_sec=self._transit_map.get(sym, 0),
+                            cooldown_sec=self._cooldown_map.get(sym, 0),
+                            auto_status=self._auto_map.get(sym),
+                            hint=active_hint or permanent_letters.get(sym),
+                            hint_active=active_hint is not None,
                         )
                         item.set_content(renderable)
                         item.set_class(sym == selected_symbol, "-selected")
 
-                if selected_symbol and selected_symbol in symbols:
-                    target_idx = symbols.index(selected_symbol)
+                if selected_symbol and selected_symbol in visible_symbols:
+                    target_idx = visible_symbols.index(selected_symbol)
                     if list_view.index != target_idx:
                         list_view.index = target_idx
         finally:

@@ -2,13 +2,29 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
+import math
 from typing import Any
 
+from rich.text import Text
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical
 from textual.message import Message
 from textual.widgets import Button, DataTable, Input, Static
+
+HINT_LETTERS = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+
+
+def _hint_cell(letter: str | None, *, active: bool = False) -> Text:
+    if letter:
+        style = "bold #ffb000" if active else "#4a7360"
+        return Text(f"{letter} ", style=style)
+    return Text("  ")
+
+
+def _with_page(title: str, page: int, total_pages: int) -> str:
+    return f"{title} ({page + 1}/{total_pages})" if total_pages > 1 else title
 
 
 class ShipyardView(Vertical):
@@ -16,8 +32,7 @@ class ShipyardView(Vertical):
 
     BINDINGS = [
         Binding("b", "buy_ship", "Buy Ship", show=False),
-        Binding("r", "repair", "Repair", show=False),
-        Binding("x", "scrap", "Scrap", show=False),
+        Binding("h", "repair", "Repair", show=False),
     ]
 
     DEFAULT_CSS = """
@@ -188,6 +203,7 @@ class ShipyardView(Vertical):
         name: str | None = None,
         id: str | None = None,
         classes: str | None = None,
+        page_size: int | None = None,
     ) -> None:
         super().__init__(name=name, id=id, classes=classes)
         self._ship: dict[str, Any] | None = None
@@ -196,9 +212,23 @@ class ShipyardView(Vertical):
         self._repair_quote: dict[str, Any] | None = None
         self._scrap_quote: dict[str, Any] | None = None
         self._catalog_ships: list[dict[str, Any]] = []
+        self._catalog_keys: list[str] = []
+        self._visible_catalog_ships: list[dict[str, Any]] = []
         self._modules: list[dict[str, Any]] = []
+        self._module_keys: list[str] = []
+        self._visible_modules: list[dict[str, Any]] = []
         self._mounts: list[dict[str, Any]] = []
+        self._mount_keys: list[str] = []
+        self._visible_mounts: list[dict[str, Any]] = []
         self._live_shipyard: bool = False
+        self._page_size: int | None = page_size
+        self._catalog_page: int = 0
+        self._modules_page: int = 0
+        self._mounts_page: int = 0
+        self._catalog_hints: dict[str, str] = {}
+        self._module_hints: dict[str, str] = {}
+        self._mount_hints: dict[str, str] = {}
+        self._active_hint_target: str | None = None
 
     def compose(self) -> ComposeResult:
         with Vertical(classes="section-panel", id="shipyard-catalog-panel"):
@@ -206,16 +236,16 @@ class ShipyardView(Vertical):
             yield Static("", id="shipyard-notice", classes="hidden")
             yield DataTable(id="shipyard-ships-table", cursor_type="row")
             with Horizontal(classes="action-bar", id="shipyard-catalog-actions"):
-                yield Button("[B] Buy Ship", id="btn-buy-ship", variant="success", disabled=True)
+                yield Button("[b u #ffb000]B[/]uy Ship", id="btn-buy-ship", variant="success", disabled=True)
 
         with Vertical(classes="section-panel", id="shipyard-service-panel"):
             yield Static("REPAIR & SCRAP // NO SHIP SELECTED", classes="section-title", id="service-header")
             yield Static("Select a docked ship at a shipyard to inspect quotes.", id="shipyard-quotes")
             with Horizontal(classes="action-bar", id="shipyard-service-actions"):
-                yield Button("Repair Quote", id="btn-repair-quote", disabled=True)
-                yield Button("[R] Repair", id="btn-repair", variant="warning", disabled=True)
-                yield Button("Scrap Quote", id="btn-scrap-quote", disabled=True)
-                yield Button("[X] Scrap", id="btn-scrap", variant="error", disabled=True)
+                yield Button("Repair Quote \\[[b u #ffb000]v[/]]", id="btn-repair-quote", disabled=True)
+                yield Button("Repair \\[[b u #ffb000]h[/]]", id="btn-repair", variant="warning", disabled=True)
+                yield Button("Scrap Quote \\[[b u #ffb000]v[/]]", id="btn-scrap-quote", disabled=True)
+                yield Button("Scrap \\[[b u #ffb000]X[/]]", id="btn-scrap", variant="error", disabled=True)
 
         with Horizontal(id="shipyard-outfit-row"):
             with Vertical(classes="section-panel", id="modules-panel"):
@@ -227,8 +257,8 @@ class ShipyardView(Vertical):
                         classes="outfit-input",
                         id="module-install-input",
                     )
-                    yield Button("+ Install", id="btn-install-module", variant="success", disabled=True)
-                    yield Button("- Remove", id="btn-remove-module", variant="error", disabled=True)
+                    yield Button("+ [b u #ffb000]I[/]nstall", id="btn-install-module", variant="success", disabled=True)
+                    yield Button("- Remove \\[[b u #ffb000]u[/]]", id="btn-remove-module", variant="error", disabled=True)
 
             with Vertical(classes="section-panel", id="mounts-panel"):
                 yield Static("INSTALLED MOUNTS", classes="section-title", id="mounts-header")
@@ -239,20 +269,151 @@ class ShipyardView(Vertical):
                         classes="outfit-input",
                         id="mount-install-input",
                     )
-                    yield Button("+ Install", id="btn-install-mount", variant="success", disabled=True)
-                    yield Button("- Remove", id="btn-remove-mount", variant="error", disabled=True)
+                    yield Button("+ [b u #ffb000]I[/]nstall", id="btn-install-mount", variant="success", disabled=True)
+                    yield Button("- Remove \\[[b u #ffb000]u[/]]", id="btn-remove-mount", variant="error", disabled=True)
 
     def on_mount(self) -> None:
         ships_table = self.query_one("#shipyard-ships-table", DataTable)
+        ships_table.add_column("", width=2, key="_hint")
         ships_table.add_columns("TYPE", "NAME", "PRICE (CR)", "SUPPLY", "SPEC")
 
         modules_table = self.query_one("#modules-table", DataTable)
+        modules_table.add_column("", width=2, key="_hint")
         modules_table.add_columns("SYMBOL", "NAME", "CAP/RNG")
 
         mounts_table = self.query_one("#mounts-table", DataTable)
+        mounts_table.add_column("", width=2, key="_hint")
         mounts_table.add_columns("SYMBOL", "NAME", "STR")
 
         self._render_state()
+
+    def _effective_page_size(self, table_id: str, default: int = 8) -> int:
+        if self._page_size is not None and self._page_size > 0:
+            return self._page_size
+        if self.is_mounted:
+            height = self.query_one(table_id, DataTable).size.height
+            if height > 2:
+                return max(6, height - 1)
+        return default
+
+    def _total_pages(self, target: str) -> int:
+        if target == "modules":
+            page_size = self._effective_page_size("#modules-table")
+            return max(1, math.ceil(len(self._modules) / page_size))
+        if target == "mounts":
+            page_size = self._effective_page_size("#mounts-table")
+            return max(1, math.ceil(len(self._mounts) / page_size))
+        page_size = self._effective_page_size("#shipyard-ships-table")
+        return max(1, math.ceil(len(self._catalog_ships) / page_size))
+
+    def next_page(self, target: str | None = None) -> tuple[int, int]:
+        """Advance to the next page for `'catalog'`, `'modules'`, or `'mounts'` (wrapping to page 1)."""
+        valid_targets = ("catalog", "modules", "mounts")
+        resolved = target if target in valid_targets else None
+        if resolved is None and self._active_hint_target in valid_targets:
+            resolved = self._active_hint_target
+        if resolved is None and self.is_mounted:
+            if self.query_one("#modules-table", DataTable).has_focus:
+                resolved = "modules"
+            elif self.query_one("#mounts-table", DataTable).has_focus:
+                resolved = "mounts"
+            elif self.query_one("#shipyard-ships-table", DataTable).has_focus:
+                resolved = "catalog"
+        if resolved is None:
+            for candidate in valid_targets:
+                if self._total_pages(candidate) > 1:
+                    resolved = candidate
+                    break
+            else:
+                resolved = "catalog"
+
+        total_pages = self._total_pages(resolved)
+        if resolved == "modules":
+            self._modules_page = (self._modules_page + 1) % total_pages
+            current = self._modules_page + 1
+        elif resolved == "mounts":
+            self._mounts_page = (self._mounts_page + 1) % total_pages
+            current = self._mounts_page + 1
+        else:
+            self._catalog_page = (self._catalog_page + 1) % total_pages
+            current = self._catalog_page + 1
+
+        if self.is_mounted:
+            self._render_state()
+        return (current, total_pages)
+
+    def set_hints(
+        self,
+        target: str = "catalog",
+        hints: dict[str, str] | None = None,
+        *,
+        predicate: Callable[[dict[str, Any]], bool] | None = None,
+    ) -> dict[str, dict[str, Any]]:
+        """Assign or apply global a..z hints across all pages for `'catalog'`, `'modules'`, or `'mounts'`."""
+        self._catalog_hints = {}
+        self._module_hints = {}
+        self._mount_hints = {}
+        self._active_hint_target = target
+        result: dict[str, dict[str, Any]] = {}
+
+        if target == "modules":
+            keys, items, store, sym_field = (
+                self._module_keys,
+                self._modules,
+                self._module_hints,
+                "symbol",
+            )
+        elif target == "mounts":
+            keys, items, store, sym_field = (
+                self._mount_keys,
+                self._mounts,
+                self._mount_hints,
+                "symbol",
+            )
+        else:
+            keys, items, store, sym_field = (
+                self._catalog_keys,
+                self._catalog_ships,
+                self._catalog_hints,
+                "type",
+            )
+
+        if hints is not None:
+            for key, item in zip(keys, items):
+                sym = str(item.get(sym_field) or "")
+                letter = hints.get(key) or hints.get(sym)
+                if letter:
+                    store[key] = letter
+                    result[letter] = item
+        else:
+            for idx, (key, item) in enumerate(zip(keys, items)):
+                if idx >= len(HINT_LETTERS):
+                    break
+                if predicate is not None and not predicate(item):
+                    continue
+                letter = HINT_LETTERS[idx]
+                store[key] = letter
+                result[letter] = item
+
+        if self.is_mounted:
+            self._render_state()
+        return result
+
+    def clear_hints(self) -> None:
+        """Remove all active hint badges from shipyard, modules, and mounts tables."""
+        if (
+            not self._catalog_hints
+            and not self._module_hints
+            and not self._mount_hints
+            and self._active_hint_target is None
+        ):
+            return
+        self._catalog_hints = {}
+        self._module_hints = {}
+        self._mount_hints = {}
+        self._active_hint_target = None
+        if self.is_mounted:
+            self._render_state()
 
     def update(
         self,
@@ -269,10 +430,76 @@ class ShipyardView(Vertical):
         self._waypoint_symbol = waypoint_symbol
         self._repair_quote = repair_quote
         self._scrap_quote = scrap_quote
+        self._sync_data()
         if self.is_mounted:
             self._render_state()
 
+    def _sync_data(self) -> None:
+        ship = self._ship
+        shipyard = self._shipyard
+
+        self._catalog_ships = []
+        self._catalog_keys = []
+        listings = (
+            shipyard.get("ships")
+            if isinstance(shipyard, dict) and isinstance(shipyard.get("ships"), list)
+            else None
+        )
+        self._live_shipyard = bool(listings)
+
+        if shipyard is not None:
+            if listings:
+                for idx, entry in enumerate(listings):
+                    if not isinstance(entry, dict):
+                        continue
+                    stype = str(entry.get("type") or "")
+                    if not stype:
+                        continue
+                    self._catalog_ships.append(entry)
+                    self._catalog_keys.append(f"{stype}:{idx}")
+            else:
+                ship_types = shipyard.get("shipTypes", [])
+                if isinstance(ship_types, list):
+                    for idx, entry in enumerate(ship_types):
+                        stype = (
+                            str(entry.get("type") or "")
+                            if isinstance(entry, dict)
+                            else str(entry or "")
+                        )
+                        if not stype:
+                            continue
+                        self._catalog_ships.append({"type": stype})
+                        self._catalog_keys.append(f"{stype}:{idx}")
+
+        self._modules = []
+        self._module_keys = []
+        self._mounts = []
+        self._mount_keys = []
+        if isinstance(ship, dict):
+            modules = ship.get("modules", [])
+            if isinstance(modules, list):
+                for idx, mod in enumerate(modules):
+                    if not isinstance(mod, dict):
+                        continue
+                    sym = str(mod.get("symbol") or "")
+                    if not sym:
+                        continue
+                    self._modules.append(mod)
+                    self._module_keys.append(f"{sym}:{idx}")
+
+            mounts = ship.get("mounts", [])
+            if isinstance(mounts, list):
+                for idx, mnt in enumerate(mounts):
+                    if not isinstance(mnt, dict):
+                        continue
+                    sym = str(mnt.get("symbol") or "")
+                    if not sym:
+                        continue
+                    self._mounts.append(mnt)
+                    self._mount_keys.append(f"{sym}:{idx}")
+
     def _render_state(self) -> None:
+        self._sync_data()
         ship = self._ship
         shipyard = self._shipyard
 
@@ -281,12 +508,20 @@ class ShipyardView(Vertical):
         ships_table = self.query_one("#shipyard-ships-table", DataTable)
         service_header = self.query_one("#service-header", Static)
         quotes_label = self.query_one("#shipyard-quotes", Static)
+        modules_header = self.query_one("#modules-header", Static)
         modules_table = self.query_one("#modules-table", DataTable)
+        mounts_header = self.query_one("#mounts-header", Static)
         mounts_table = self.query_one("#mounts-table", DataTable)
 
         # --- Shipyard Catalog ---
-        ships_table.clear()
-        self._catalog_ships = []
+        cat_page_size = self._effective_page_size("#shipyard-ships-table")
+        cat_total_pages = max(1, math.ceil(len(self._catalog_ships) / cat_page_size))
+        self._catalog_page = min(self._catalog_page, cat_total_pages - 1)
+        cat_start = self._catalog_page * cat_page_size
+        self._visible_catalog_ships = self._catalog_ships[cat_start : cat_start + cat_page_size]
+        visible_catalog_keys = self._catalog_keys[cat_start : cat_start + cat_page_size]
+
+        prev_cat_row = ships_table.cursor_row if ships_table.row_count > 0 else 0
         ship_wp = (
             str(ship.get("nav", {}).get("waypointSymbol") or "")
             if isinstance(ship, dict)
@@ -303,58 +538,75 @@ class ShipyardView(Vertical):
             or "NONE"
         )
 
-        listings = (
-            shipyard.get("ships")
-            if isinstance(shipyard, dict) and isinstance(shipyard.get("ships"), list)
-            else None
-        )
-        self._live_shipyard = bool(listings)
-
-        if shipyard is None:
-            shipyard_header.update(f"SHIPYARD CATALOG // {wp_label} [NO SHIPYARD]")
-            notice.update(f"No shipyard data available at {wp_label}.")
-            notice.remove_class("hidden")
-        elif listings:
-            mod_fee = shipyard.get("modificationsFee")
-            fee_str = f"  MOD FEE: {int(mod_fee):,} CR" if isinstance(mod_fee, int) else ""
-            shipyard_header.update(f"SHIPYARD CATALOG // {wp_label} [LIVE]{fee_str}")
-            notice.add_class("hidden")
-            for idx, entry in enumerate(listings):
-                if not isinstance(entry, dict):
-                    continue
-                stype = str(entry.get("type") or "")
-                if not stype:
-                    continue
-                self._catalog_ships.append(entry)
-                frame = entry.get("frame", {}) if isinstance(entry.get("frame"), dict) else {}
-                engine = entry.get("engine", {}) if isinstance(entry.get("engine"), dict) else {}
-                spec = f"{frame.get('symbol', '-')}/{engine.get('symbol', '-')}"
-                ships_table.add_row(
-                    stype,
-                    str(entry.get("name") or stype),
-                    f"{int(entry.get('purchasePrice') or 0):,}",
-                    str(entry.get("supply") or "-"),
-                    spec,
-                    key=f"{stype}:{idx}",
-                )
-        else:
-            shipyard_header.update(f"SHIPYARD CATALOG // {wp_label} [FOG OF WAR]")
-            notice.update(
-                f"FOG OF WAR: No ship present at {wp_label} — ship prices & specs unavailable."
-            )
-            notice.remove_class("hidden")
-            ship_types = shipyard.get("shipTypes", [])
-            if isinstance(ship_types, list):
-                for idx, entry in enumerate(ship_types):
-                    stype = (
-                        str(entry.get("type") or "")
-                        if isinstance(entry, dict)
-                        else str(entry or "")
+        permanent_catalog = {
+            key: HINT_LETTERS[idx]
+            for idx, key in enumerate(self._catalog_keys)
+            if idx < len(HINT_LETTERS)
+        }
+        with ships_table.prevent(DataTable.RowHighlighted, DataTable.RowSelected):
+            ships_table.clear()
+            if shipyard is None:
+                shipyard_header.update(f"SHIPYARD CATALOG // {wp_label} [NO SHIPYARD]")
+                notice.update(f"No shipyard data available at {wp_label}.")
+                notice.remove_class("hidden")
+            elif self._live_shipyard:
+                mod_fee = shipyard.get("modificationsFee")
+                fee_str = f"  MOD FEE: {int(mod_fee):,} CR" if isinstance(mod_fee, int) else ""
+                shipyard_header.update(
+                    _with_page(
+                        f"SHIPYARD CATALOG // {wp_label} [LIVE]{fee_str}",
+                        self._catalog_page,
+                        cat_total_pages,
                     )
-                    if not stype:
-                        continue
-                    self._catalog_ships.append({"type": stype})
-                    ships_table.add_row(stype, "-", "N/A", "-", "-", key=f"{stype}:{idx}")
+                )
+                notice.add_class("hidden")
+                for key, entry in zip(visible_catalog_keys, self._visible_catalog_ships):
+                    stype = str(entry.get("type") or "")
+                    frame = entry.get("frame", {}) if isinstance(entry.get("frame"), dict) else {}
+                    engine = entry.get("engine", {}) if isinstance(entry.get("engine"), dict) else {}
+                    spec = f"{frame.get('symbol', '-')}/{engine.get('symbol', '-')}"
+                    active_hint = self._catalog_hints.get(key)
+                    ships_table.add_row(
+                        _hint_cell(
+                            active_hint or permanent_catalog.get(key),
+                            active=active_hint is not None,
+                        ),
+                        stype,
+                        str(entry.get("name") or stype),
+                        f"{int(entry.get('purchasePrice') or 0):,}",
+                        str(entry.get("supply") or "-"),
+                        spec,
+                        key=key,
+                    )
+            else:
+                shipyard_header.update(
+                    _with_page(
+                        f"SHIPYARD CATALOG // {wp_label} [FOG OF WAR]",
+                        self._catalog_page,
+                        cat_total_pages,
+                    )
+                )
+                notice.update(
+                    f"FOG OF WAR: No ship present at {wp_label} — ship prices & specs unavailable."
+                )
+                notice.remove_class("hidden")
+                for key, entry in zip(visible_catalog_keys, self._visible_catalog_ships):
+                    stype = str(entry.get("type") or "")
+                    active_hint = self._catalog_hints.get(key)
+                    ships_table.add_row(
+                        _hint_cell(
+                            active_hint or permanent_catalog.get(key),
+                            active=active_hint is not None,
+                        ),
+                        stype,
+                        "-",
+                        "N/A",
+                        "-",
+                        "-",
+                        key=key,
+                    )
+            if ships_table.row_count > 0:
+                ships_table.move_cursor(row=min(prev_cat_row, ships_table.row_count - 1))
 
         # --- Repair & Scrap ---
         ship_sym = str(ship.get("symbol") or "") if isinstance(ship, dict) else ""
@@ -380,42 +632,73 @@ class ShipyardView(Vertical):
             quotes_label.update("Select a docked ship at a shipyard to inspect quotes.")
 
         # --- Modules & Mounts ---
-        modules_table.clear()
-        mounts_table.clear()
-        self._modules = []
-        self._mounts = []
+        mod_page_size = self._effective_page_size("#modules-table")
+        mod_total_pages = max(1, math.ceil(len(self._modules) / mod_page_size))
+        self._modules_page = min(self._modules_page, mod_total_pages - 1)
+        mod_start = self._modules_page * mod_page_size
+        self._visible_modules = self._modules[mod_start : mod_start + mod_page_size]
+        visible_module_keys = self._module_keys[mod_start : mod_start + mod_page_size]
+        modules_header.update(_with_page("INSTALLED MODULES", self._modules_page, mod_total_pages))
 
-        if isinstance(ship, dict):
-            modules = ship.get("modules", [])
-            if isinstance(modules, list):
-                for idx, mod in enumerate(modules):
-                    if not isinstance(mod, dict):
-                        continue
-                    sym = str(mod.get("symbol") or "")
-                    if not sym:
-                        continue
-                    self._modules.append(mod)
-                    cap = mod.get("capacity")
-                    rng = mod.get("range")
-                    meta = f"C:{cap}" if cap is not None else (f"R:{rng}" if rng is not None else "-")
-                    modules_table.add_row(sym, str(mod.get("name") or sym), meta, key=f"{sym}:{idx}")
+        prev_mod_row = modules_table.cursor_row if modules_table.row_count > 0 else 0
+        permanent_modules = {
+            key: HINT_LETTERS[idx]
+            for idx, key in enumerate(self._module_keys)
+            if idx < len(HINT_LETTERS)
+        }
+        with modules_table.prevent(DataTable.RowHighlighted, DataTable.RowSelected):
+            modules_table.clear()
+            for key, mod in zip(visible_module_keys, self._visible_modules):
+                sym = str(mod.get("symbol") or "")
+                cap = mod.get("capacity")
+                rng = mod.get("range")
+                meta = f"C:{cap}" if cap is not None else (f"R:{rng}" if rng is not None else "-")
+                active_hint = self._module_hints.get(key)
+                modules_table.add_row(
+                    _hint_cell(
+                        active_hint or permanent_modules.get(key),
+                        active=active_hint is not None,
+                    ),
+                    sym,
+                    str(mod.get("name") or sym),
+                    meta,
+                    key=key,
+                )
+            if modules_table.row_count > 0:
+                modules_table.move_cursor(row=min(prev_mod_row, modules_table.row_count - 1))
 
-            mounts = ship.get("mounts", [])
-            if isinstance(mounts, list):
-                for idx, mnt in enumerate(mounts):
-                    if not isinstance(mnt, dict):
-                        continue
-                    sym = str(mnt.get("symbol") or "")
-                    if not sym:
-                        continue
-                    self._mounts.append(mnt)
-                    strength = mnt.get("strength")
-                    mounts_table.add_row(
-                        sym,
-                        str(mnt.get("name") or sym),
-                        str(strength) if strength is not None else "-",
-                        key=f"{sym}:{idx}",
-                    )
+        mnt_page_size = self._effective_page_size("#mounts-table")
+        mnt_total_pages = max(1, math.ceil(len(self._mounts) / mnt_page_size))
+        self._mounts_page = min(self._mounts_page, mnt_total_pages - 1)
+        mnt_start = self._mounts_page * mnt_page_size
+        self._visible_mounts = self._mounts[mnt_start : mnt_start + mnt_page_size]
+        visible_mount_keys = self._mount_keys[mnt_start : mnt_start + mnt_page_size]
+        mounts_header.update(_with_page("INSTALLED MOUNTS", self._mounts_page, mnt_total_pages))
+
+        prev_mnt_row = mounts_table.cursor_row if mounts_table.row_count > 0 else 0
+        permanent_mounts = {
+            key: HINT_LETTERS[idx]
+            for idx, key in enumerate(self._mount_keys)
+            if idx < len(HINT_LETTERS)
+        }
+        with mounts_table.prevent(DataTable.RowHighlighted, DataTable.RowSelected):
+            mounts_table.clear()
+            for key, mnt in zip(visible_mount_keys, self._visible_mounts):
+                sym = str(mnt.get("symbol") or "")
+                strength = mnt.get("strength")
+                active_hint = self._mount_hints.get(key)
+                mounts_table.add_row(
+                    _hint_cell(
+                        active_hint or permanent_mounts.get(key),
+                        active=active_hint is not None,
+                    ),
+                    sym,
+                    str(mnt.get("name") or sym),
+                    str(strength) if strength is not None else "-",
+                    key=key,
+                )
+            if mounts_table.row_count > 0:
+                mounts_table.move_cursor(row=min(prev_mnt_row, mounts_table.row_count - 1))
 
         # --- Button Enablement ---
         self.query_one("#btn-buy-ship", Button).disabled = not (
@@ -450,8 +733,10 @@ class ShipyardView(Vertical):
             return None
         table = self.query_one("#shipyard-ships-table", DataTable)
         idx = table.cursor_row
-        if 0 <= idx < len(self._catalog_ships):
-            return self._catalog_ships[idx]
+        if 0 <= idx < len(self._visible_catalog_ships):
+            return self._visible_catalog_ships[idx]
+        if self._visible_catalog_ships:
+            return self._visible_catalog_ships[0]
         return self._catalog_ships[0]
 
     def _selected_module(self) -> dict[str, Any] | None:
@@ -459,8 +744,10 @@ class ShipyardView(Vertical):
             return None
         table = self.query_one("#modules-table", DataTable)
         idx = table.cursor_row
-        if 0 <= idx < len(self._modules):
-            return self._modules[idx]
+        if 0 <= idx < len(self._visible_modules):
+            return self._visible_modules[idx]
+        if self._visible_modules:
+            return self._visible_modules[0]
         return self._modules[0]
 
     def _selected_mount(self) -> dict[str, Any] | None:
@@ -468,8 +755,10 @@ class ShipyardView(Vertical):
             return None
         table = self.query_one("#mounts-table", DataTable)
         idx = table.cursor_row
-        if 0 <= idx < len(self._mounts):
-            return self._mounts[idx]
+        if 0 <= idx < len(self._visible_mounts):
+            return self._visible_mounts[idx]
+        if self._visible_mounts:
+            return self._visible_mounts[0]
         return self._mounts[0]
 
     def _first_cargo_symbol_with_prefix(self, prefix: str) -> str:

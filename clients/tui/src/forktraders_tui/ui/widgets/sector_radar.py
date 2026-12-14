@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 import math
 from typing import TYPE_CHECKING, Any
 
@@ -13,6 +14,15 @@ from textual.widgets import DataTable, Static
 
 if TYPE_CHECKING:
     from forktraders_tui.store import StateStore
+
+HINT_LETTERS = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+
+
+def _hint_cell(letter: str | None, *, active: bool = False) -> Text:
+    if letter:
+        style = "bold #ffb000" if active else "#4a7360"
+        return Text(f"{letter} ", style=style)
+    return Text("  ")
 
 _WAYPOINT_ICONS: dict[str, tuple[str, str]] = {
     "PLANET": ("●", "#39ff9c"),
@@ -150,7 +160,12 @@ class SectorRadar(Horizontal):
             super().__init__()
             self.waypoint_symbol = waypoint_symbol
 
-    def __init__(self, *, id: str | None = "sector-radar") -> None:
+    def __init__(
+        self,
+        *,
+        id: str | None = "sector-radar",
+        page_size: int | None = None,
+    ) -> None:
         super().__init__(id=id)
         self._system_symbol: str = "---"
         self._waypoints: list[dict[str, Any]] = []
@@ -159,6 +174,9 @@ class SectorRadar(Horizontal):
         self._selected_ship: str | None = None
         self._row_symbols: list[str] = []
         self._table_signature: tuple[Any, ...] | None = None
+        self._page_size: int | None = page_size
+        self._page: int = 0
+        self._hints: dict[str, str] = {}
         self._syncing: bool = False
 
     def compose(self) -> ComposeResult:
@@ -172,8 +190,82 @@ class SectorRadar(Horizontal):
 
     def on_mount(self) -> None:
         table = self.query_one("#waypoints-table", DataTable)
+        table.add_column("", width=2, key="_hint")
         table.add_columns("SYMBOL", "TYPE", "COORDS", "DIST", "TRAITS")
         self._render_map()
+
+    def _effective_page_size(self) -> int:
+        if self._page_size is not None and self._page_size > 0:
+            return self._page_size
+        if self.is_mounted:
+            height = self.query_one("#waypoints-table", DataTable).size.height
+            if height > 2:
+                return max(6, height - 1)
+        return 8
+
+    def _total_pages(self) -> int:
+        page_size = self._effective_page_size()
+        return max(1, math.ceil(len(self._waypoints) / page_size))
+
+    def _update_waypoints_header(self, total_pages: int) -> None:
+        base = f"WAYPOINTS ({len(self._waypoints)})"
+        text = f"{base} ({self._page + 1}/{total_pages})" if total_pages > 1 else base
+        self.query_one("#waypoints-header", Static).update(text)
+
+    def next_page(self) -> tuple[int, int]:
+        """Advance to the next waypoints page (wrapping to page 1)."""
+        total_pages = self._total_pages()
+        self._page = (self._page + 1) % total_pages
+        if self.is_mounted:
+            self._table_signature = None
+            self._update_waypoints_header(total_pages)
+            ship_x, ship_y = self._active_ship_coords()
+            self._rebuild_table(ship_x, ship_y)
+        return (self._page + 1, total_pages)
+
+    def set_hints(
+        self,
+        hints: dict[str, str] | None = None,
+        *,
+        predicate: Callable[[dict[str, Any]], bool] | None = None,
+    ) -> dict[str, str]:
+        """Assign or apply global a..z hints across all waypoint pages and return `{letter: waypoint_symbol}`."""
+        if hints is not None:
+            valid_syms = {
+                str(w.get("symbol") or "") for w in self._waypoints if w.get("symbol")
+            }
+            self._hints = {
+                wp: letter for wp, letter in hints.items() if wp in valid_syms
+            }
+        else:
+            assigned: dict[str, str] = {}
+            for idx, wp in enumerate(self._waypoints):
+                if idx >= len(HINT_LETTERS):
+                    break
+                sym = str(wp.get("symbol") or "")
+                if not sym:
+                    continue
+                if predicate is not None and not predicate(wp):
+                    continue
+                assigned[sym] = HINT_LETTERS[idx]
+            self._hints = assigned
+
+        if self.is_mounted:
+            self._table_signature = None
+            ship_x, ship_y = self._active_ship_coords()
+            self._rebuild_table(ship_x, ship_y)
+
+        return {letter: wp_sym for wp_sym, letter in self._hints.items()}
+
+    def clear_hints(self) -> None:
+        """Remove all active waypoint hint badges."""
+        if not self._hints:
+            return
+        self._hints = {}
+        if self.is_mounted:
+            self._table_signature = None
+            ship_x, ship_y = self._active_ship_coords()
+            self._rebuild_table(ship_x, ship_y)
 
     def update_sector(
         self,
@@ -204,9 +296,10 @@ class SectorRadar(Horizontal):
         self.query_one("#radar-header", Static).update(
             f"SECTOR RADAR // {self._system_symbol}"
         )
-        self.query_one("#waypoints-header", Static).update(
-            f"WAYPOINTS ({len(self._waypoints)})"
-        )
+        page_size = self._effective_page_size()
+        total_pages = max(1, math.ceil(len(self._waypoints) / page_size))
+        self._page = min(self._page, total_pages - 1)
+        self._update_waypoints_header(total_pages)
 
         # Active ship coordinates for distance calculation
         ship_x, ship_y = self._active_ship_coords()
@@ -215,6 +308,9 @@ class SectorRadar(Horizontal):
             tuple(str(w.get("symbol") or "") for w in self._waypoints),
             ship_x,
             ship_y,
+            self._page,
+            page_size,
+            tuple(sorted(self._hints.items())),
         )
 
         if sig != self._table_signature:
@@ -263,12 +359,23 @@ class SectorRadar(Horizontal):
     def _rebuild_table(self, ship_x: float | None, ship_y: float | None) -> None:
         table = self.query_one("#waypoints-table", DataTable)
         prev_row = table.cursor_coordinate.row if table.row_count > 0 else 0
+        page_size = self._effective_page_size()
+        total_pages = max(1, math.ceil(len(self._waypoints) / page_size))
+        self._page = min(self._page, total_pages - 1)
+        start = self._page * page_size
+        page_waypoints = self._waypoints[start : start + page_size]
+        permanent_letters = {
+            str(wp.get("symbol") or ""): HINT_LETTERS[idx]
+            for idx, wp in enumerate(self._waypoints)
+            if idx < len(HINT_LETTERS) and wp.get("symbol")
+        }
+
         self._syncing = True
         try:
             with table.prevent(DataTable.RowHighlighted, DataTable.RowSelected):
                 table.clear(columns=False)
                 self._row_symbols = []
-                for wp in self._waypoints:
+                for wp in page_waypoints:
                     sym = str(wp.get("symbol") or "")
                     wp_type = str(wp.get("type") or "")
                     x = float(wp.get("x", 0))
@@ -289,7 +396,12 @@ class SectorRadar(Horizontal):
                         traits_str += f" +{len(trait_names) - 3}"
 
                     self._row_symbols.append(sym)
+                    active_hint = self._hints.get(sym)
                     table.add_row(
+                        _hint_cell(
+                            active_hint or permanent_letters.get(sym),
+                            active=active_hint is not None,
+                        ),
                         _short_wp(sym),
                         wp_type,
                         f"({int(x)},{int(y)})",

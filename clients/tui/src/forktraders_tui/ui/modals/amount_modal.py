@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from textual import events
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical
@@ -9,11 +10,32 @@ from textual.screen import ModalScreen
 from textual.widgets import Button, Input, Static
 
 
+class _AmountInput(Input):
+    """Numeric Input that delegates `m` (max) and `n` (min) hotkeys to AmountModal."""
+
+    async def _on_key(self, event: events.Key) -> None:
+        if event.key == "m":
+            event.prevent_default()
+            event.stop()
+            if isinstance(self.screen, AmountModal):
+                self.screen.action_fill_max()
+            return
+        if event.key == "n":
+            event.prevent_default()
+            event.stop()
+            if isinstance(self.screen, AmountModal):
+                self.screen.action_fill_min()
+            return
+        await super()._on_key(event)
+
+
 class AmountModal(ModalScreen[int | None]):
     """Prompt the user for a positive integer quantity with optional min/max bounds."""
 
     BINDINGS = [
         Binding("escape", "cancel", "Cancel", show=False),
+        Binding("m", "fill_max", "Max", show=False, priority=True),
+        Binding("n", "fill_min", "Min", show=False, priority=True),
     ]
 
     DEFAULT_CSS = """
@@ -106,10 +128,11 @@ class AmountModal(ModalScreen[int | None]):
         self._confirm_label = confirm_label
 
     def compose(self) -> ComposeResult:
-        hint_parts = [f"MIN: {self._min_amount}"]
+        bounds_parts = [f"MIN: {self._min_amount}"]
         if self._max_amount is not None:
-            hint_parts.append(f"MAX: {self._max_amount}")
-        hint_text = "  |  ".join(hint_parts)
+            bounds_parts.append(f"MAX: {self._max_amount}")
+        bounds_text = "  |  ".join(bounds_parts)
+        hint_text = f"{bounds_text}\n[m] Max  [n] Min  [Enter] Confirm"
 
         initial_value = ""
         if self._default_amount is not None:
@@ -123,11 +146,11 @@ class AmountModal(ModalScreen[int | None]):
             yield Static(self._title, id="amount-title")
             if self._prompt:
                 yield Static(self._prompt, id="amount-prompt")
-            yield Static(hint_text, id="amount-hint")
+            yield Static(hint_text, id="amount-hint", markup=False)
             with Horizontal(id="amount-input-row"):
-                yield Input(
+                yield _AmountInput(
                     value=initial_value,
-                    placeholder=f"Integer ({hint_text})",
+                    placeholder=f"Integer ({bounds_text})",
                     id="amount-input",
                 )
                 if self._max_amount is not None and self._max_amount >= self._min_amount:
@@ -143,14 +166,27 @@ class AmountModal(ModalScreen[int | None]):
     def action_cancel(self) -> None:
         self.dismiss(None)
 
+    def action_fill_max(self) -> None:
+        if self._max_amount is None:
+            return
+        inp = self.query_one("#amount-input", Input)
+        inp.value = str(self._max_amount)
+        inp.cursor_position = len(inp.value)
+        self.query_one("#amount-error", Static).update("")
+        inp.focus()
+
+    def action_fill_min(self) -> None:
+        inp = self.query_one("#amount-input", Input)
+        inp.value = str(self._min_amount)
+        inp.cursor_position = len(inp.value)
+        self.query_one("#amount-error", Static).update("")
+        inp.focus()
+
     def on_button_pressed(self, event: Button.Pressed) -> None:
         if event.button.id == "btn-cancel":
             self.dismiss(None)
         elif event.button.id == "btn-max" and self._max_amount is not None:
-            inp = self.query_one("#amount-input", Input)
-            inp.value = str(self._max_amount)
-            self.query_one("#amount-error", Static).update("")
-            inp.focus()
+            self.action_fill_max()
         elif event.button.id == "btn-confirm":
             self._submit()
 

@@ -2,13 +2,29 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
+import math
 from typing import Any
 
+from rich.text import Text
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical
 from textual.message import Message
 from textual.widgets import Button, DataTable, Static
+
+HINT_LETTERS = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+
+
+def _hint_cell(letter: str | None, *, active: bool = False) -> Text:
+    if letter:
+        style = "bold #ffb000" if active else "#4a7360"
+        return Text(f"{letter} ", style=style)
+    return Text("  ")
+
+
+def _with_page(title: str, page: int, total_pages: int) -> str:
+    return f"{title} ({page + 1}/{total_pages})" if total_pages > 1 else title
 
 
 def _system_from_waypoint(waypoint_symbol: str) -> str:
@@ -23,9 +39,9 @@ class ContractView(Vertical):
 
     BINDINGS = [
         Binding("g", "negotiate", "Negotiate", show=False),
-        Binding("a", "accept", "Accept", show=False),
-        Binding("d", "deliver", "Deliver", show=False),
-        Binding("f", "fulfill", "Fulfill", show=False),
+        Binding("v", "accept", "Accept", show=False),
+        Binding("l", "deliver", "Deliver", show=False),
+        Binding("h", "fulfill", "Fulfill", show=False),
         Binding("u", "supply", "Supply", show=False),
     ]
 
@@ -145,13 +161,22 @@ class ContractView(Vertical):
         name: str | None = None,
         id: str | None = None,
         classes: str | None = None,
+        page_size: int | None = None,
     ) -> None:
         super().__init__(name=name, id=id, classes=classes)
         self._contracts: list[dict[str, Any]] = []
+        self._visible_contracts: list[dict[str, Any]] = []
         self._ship: dict[str, Any] | None = None
         self._construction: dict[str, Any] | None = None
         self._waypoint_symbol: str | None = None
         self._materials: list[dict[str, Any]] = []
+        self._visible_materials: list[dict[str, Any]] = []
+        self._page_size: int | None = page_size
+        self._contracts_page: int = 0
+        self._construction_page: int = 0
+        self._contract_hints: dict[str, str] = {}
+        self._material_hints: dict[str, str] = {}
+        self._active_hint_target: str | None = None
 
     def compose(self) -> ComposeResult:
         with Vertical(classes="section-panel", id="contracts-panel"):
@@ -159,10 +184,10 @@ class ContractView(Vertical):
             yield DataTable(id="contracts-table", cursor_type="row")
             yield Static("Select a contract to inspect delivery terms.", id="contract-detail")
             with Horizontal(classes="action-bar", id="contracts-actions"):
-                yield Button("[G] Negotiate", id="btn-negotiate", disabled=True)
-                yield Button("[A] Accept", id="btn-accept", variant="success", disabled=True)
-                yield Button("[D] Deliver", id="btn-deliver", variant="primary", disabled=True)
-                yield Button("[F] Fulfill", id="btn-fulfill", variant="warning", disabled=True)
+                yield Button("Ne[b u #ffb000]g[/]otiate", id="btn-negotiate", disabled=True)
+                yield Button("Accept \\[[b u #ffb000]v[/]]", id="btn-accept", variant="success", disabled=True)
+                yield Button("De[b u #ffb000]l[/]iver", id="btn-deliver", variant="primary", disabled=True)
+                yield Button("Fulfill \\[[b u #ffb000]h[/]]", id="btn-fulfill", variant="warning", disabled=True)
 
         with Vertical(classes="section-panel", id="construction-panel"):
             yield Static("WAYPOINT CONSTRUCTION // NONE", classes="section-title", id="construction-header")
@@ -172,16 +197,132 @@ class ContractView(Vertical):
             )
             yield DataTable(id="construction-table", cursor_type="row")
             with Horizontal(classes="action-bar", id="construction-actions"):
-                yield Button("[U] Supply", id="btn-supply", variant="success", disabled=True)
+                yield Button("S[b u #ffb000]u[/]pply", id="btn-supply", variant="success", disabled=True)
 
     def on_mount(self) -> None:
         contracts_table = self.query_one("#contracts-table", DataTable)
+        contracts_table.add_column("", width=2, key="_hint")
         contracts_table.add_columns("ID", "FACTION", "TYPE", "STATUS", "PAY (ACC/FUL)", "DELIVERY")
 
         construction_table = self.query_one("#construction-table", DataTable)
+        construction_table.add_column("", width=2, key="_hint")
         construction_table.add_columns("MATERIAL", "FULFILLED", "REQUIRED", "REMAINING")
 
         self._render_state()
+
+    def _effective_page_size(self, table_id: str, default: int = 8) -> int:
+        if self._page_size is not None and self._page_size > 0:
+            return self._page_size
+        if self.is_mounted:
+            height = self.query_one(table_id, DataTable).size.height
+            if height > 2:
+                return max(6, height - 1)
+        return default
+
+    def _total_pages(self, target: str) -> int:
+        if target == "construction":
+            page_size = self._effective_page_size("#construction-table")
+            return max(1, math.ceil(len(self._materials) / page_size))
+        page_size = self._effective_page_size("#contracts-table")
+        return max(1, math.ceil(len(self._contracts) / page_size))
+
+    def next_page(self, target: str | None = None) -> tuple[int, int]:
+        """Advance to the next page for `'contracts'` or `'construction'` (wrapping to page 1)."""
+        resolved = target if target in ("contracts", "construction") else None
+        if resolved is None and self._active_hint_target in ("contracts", "construction"):
+            resolved = self._active_hint_target
+        if resolved is None and self.is_mounted:
+            if self.query_one("#construction-table", DataTable).has_focus:
+                resolved = "construction"
+            elif self.query_one("#contracts-table", DataTable).has_focus:
+                resolved = "contracts"
+        if resolved is None:
+            if self._total_pages("contracts") > 1:
+                resolved = "contracts"
+            elif self._total_pages("construction") > 1:
+                resolved = "construction"
+            else:
+                resolved = "contracts"
+
+        total_pages = self._total_pages(resolved)
+        if resolved == "construction":
+            self._construction_page = (self._construction_page + 1) % total_pages
+            current = self._construction_page + 1
+        else:
+            self._contracts_page = (self._contracts_page + 1) % total_pages
+            current = self._contracts_page + 1
+
+        if self.is_mounted:
+            self._render_state()
+        return (current, total_pages)
+
+    def set_hints(
+        self,
+        target: str = "contracts",
+        hints: dict[str, str] | None = None,
+        *,
+        predicate: Callable[[dict[str, Any]], bool] | None = None,
+    ) -> dict[str, dict[str, Any]]:
+        """Assign or apply global a..z hints across all pages for `'contracts'` or `'construction'`."""
+        self._contract_hints = {}
+        self._material_hints = {}
+        self._active_hint_target = target
+        result: dict[str, dict[str, Any]] = {}
+
+        if target == "construction":
+            if hints is not None:
+                for mat in self._materials:
+                    sym = str(mat.get("tradeSymbol") or "")
+                    letter = hints.get(sym)
+                    if letter:
+                        self._material_hints[sym] = letter
+                        result[letter] = mat
+            else:
+                for idx, mat in enumerate(self._materials):
+                    if idx >= len(HINT_LETTERS):
+                        break
+                    if predicate is not None and not predicate(mat):
+                        continue
+                    sym = str(mat.get("tradeSymbol") or "")
+                    if not sym:
+                        continue
+                    letter = HINT_LETTERS[idx]
+                    self._material_hints[sym] = letter
+                    result[letter] = mat
+        else:
+            if hints is not None:
+                for contract in self._contracts:
+                    cid = str(contract.get("id") or "")
+                    letter = hints.get(cid)
+                    if letter:
+                        self._contract_hints[cid] = letter
+                        result[letter] = contract
+            else:
+                for idx, contract in enumerate(self._contracts):
+                    if idx >= len(HINT_LETTERS):
+                        break
+                    if predicate is not None and not predicate(contract):
+                        continue
+                    cid = str(contract.get("id") or "")
+                    if not cid:
+                        continue
+                    letter = HINT_LETTERS[idx]
+                    self._contract_hints[cid] = letter
+                    result[letter] = contract
+
+        if self.is_mounted:
+            self._render_state()
+        return result
+
+    def clear_hints(self) -> None:
+        """Remove all active hint badges from contracts and construction tables."""
+        if not self._contract_hints and not self._material_hints and self._active_hint_target is None:
+            return
+        self._contract_hints = {}
+        self._material_hints = {}
+        self._active_hint_target = None
+        if self.is_mounted:
+            self._render_state()
 
     def update(
         self,
@@ -192,54 +333,106 @@ class ContractView(Vertical):
         waypoint_symbol: str | None = None,
     ) -> None:
         """Refresh contracts list and waypoint construction materials."""
-        self._contracts = list(contracts)
+        self._contracts = list(reversed(contracts))
         self._ship = ship
         self._construction = construction
         self._waypoint_symbol = waypoint_symbol
+        self._sync_materials()
         if self.is_mounted:
             self._render_state()
 
+    def _sync_materials(self) -> None:
+        self._materials = []
+        if not self._construction:
+            return
+        materials = self._construction.get("materials", [])
+        if isinstance(materials, list):
+            for mat in materials:
+                if not isinstance(mat, dict):
+                    continue
+                sym = str(mat.get("tradeSymbol") or "")
+                if not sym:
+                    continue
+                self._materials.append(mat)
+
     def _render_state(self) -> None:
+        self._sync_materials()
+        contracts_header = self.query_one("#contracts-header", Static)
         contracts_table = self.query_one("#contracts-table", DataTable)
         construction_table = self.query_one("#construction-table", DataTable)
         construction_header = self.query_one("#construction-header", Static)
         construction_empty = self.query_one("#construction-empty", Static)
 
-        contracts_table.clear()
-        for contract in self._contracts:
-            cid = str(contract.get("id") or "")
-            faction = str(contract.get("factionSymbol") or "-")
-            ctype = str(contract.get("type") or "-")
-            if contract.get("fulfilled"):
-                status = "FULFILLED"
-            elif contract.get("accepted"):
-                status = "ACCEPTED"
-            else:
-                status = "OPEN"
+        # --- Contracts ---
+        c_page_size = self._effective_page_size("#contracts-table")
+        c_total_pages = max(1, math.ceil(len(self._contracts) / c_page_size))
+        self._contracts_page = min(self._contracts_page, c_total_pages - 1)
+        c_start = self._contracts_page * c_page_size
+        self._visible_contracts = self._contracts[c_start : c_start + c_page_size]
+        contracts_header.update(_with_page("AGENT CONTRACTS", self._contracts_page, c_total_pages))
 
-            terms = contract.get("terms", {}) if isinstance(contract.get("terms"), dict) else {}
-            payment = terms.get("payment", {}) if isinstance(terms.get("payment"), dict) else {}
-            on_acc = int(payment.get("onAccepted") or 0)
-            on_ful = int(payment.get("onFulfilled") or 0)
-            pay_str = f"{on_acc:,} / {on_ful:,}"
+        prev_c_row = contracts_table.cursor_row if contracts_table.row_count > 0 else 0
+        with contracts_table.prevent(DataTable.RowHighlighted, DataTable.RowSelected):
+            contracts_table.clear()
+            for contract in self._visible_contracts:
+                cid = str(contract.get("id") or "")
+                faction = str(contract.get("factionSymbol") or "-")
+                ctype = str(contract.get("type") or "-")
+                if contract.get("fulfilled"):
+                    status = "FULFILLED"
+                elif contract.get("accepted"):
+                    status = "ACCEPTED"
+                else:
+                    status = "OPEN"
 
-            delivers = terms.get("deliver", [])
-            if isinstance(delivers, list) and delivers:
-                d0 = delivers[0]
-                del_str = (
-                    f"{d0.get('tradeSymbol', '?')} "
-                    f"{d0.get('unitsFulfilled', 0)}/{d0.get('unitsRequired', 0)} "
-                    f"@ {d0.get('destinationSymbol', '?')}"
+                terms = contract.get("terms", {}) if isinstance(contract.get("terms"), dict) else {}
+                payment = terms.get("payment", {}) if isinstance(terms.get("payment"), dict) else {}
+                on_acc = int(payment.get("onAccepted") or 0)
+                on_ful = int(payment.get("onFulfilled") or 0)
+                pay_str = f"{on_acc:,} / {on_ful:,}"
+
+                delivers = terms.get("deliver", [])
+                if isinstance(delivers, list) and delivers:
+                    d0 = delivers[0]
+                    del_str = (
+                        f"{d0.get('tradeSymbol', '?')} "
+                        f"{d0.get('unitsFulfilled', 0)}/{d0.get('unitsRequired', 0)} "
+                        f"@ {d0.get('destinationSymbol', '?')}"
+                    )
+                else:
+                    del_str = "-"
+
+                short_id = cid[:10] + "…" if len(cid) > 11 else cid
+                permanent_contracts = {
+                    str(c.get("id") or ""): HINT_LETTERS[idx]
+                    for idx, c in enumerate(self._contracts)
+                    if idx < len(HINT_LETTERS) and c.get("id")
+                }
+                active_hint = self._contract_hints.get(cid)
+                contracts_table.add_row(
+                    _hint_cell(
+                        active_hint or permanent_contracts.get(cid),
+                        active=active_hint is not None,
+                    ),
+                    short_id,
+                    faction,
+                    ctype,
+                    status,
+                    pay_str,
+                    del_str,
+                    key=cid,
                 )
-            else:
-                del_str = "-"
-
-            short_id = cid[:10] + "…" if len(cid) > 11 else cid
-            contracts_table.add_row(short_id, faction, ctype, status, pay_str, del_str, key=cid)
+            if contracts_table.row_count > 0:
+                contracts_table.move_cursor(row=min(prev_c_row, contracts_table.row_count - 1))
 
         # --- Construction ---
-        construction_table.clear()
-        self._materials = []
+        m_page_size = self._effective_page_size("#construction-table")
+        m_total_pages = max(1, math.ceil(len(self._materials) / m_page_size))
+        self._construction_page = min(self._construction_page, m_total_pages - 1)
+        m_start = self._construction_page * m_page_size
+        self._visible_materials = self._materials[m_start : m_start + m_page_size]
+
+        prev_m_row = construction_table.cursor_row if construction_table.row_count > 0 else 0
         wp_label = (
             self._waypoint_symbol
             or (
@@ -255,34 +448,49 @@ class ContractView(Vertical):
             or "NONE"
         )
 
-        if not self._construction:
-            construction_header.update(f"WAYPOINT CONSTRUCTION // {wp_label}")
-            construction_empty.update(f"No active construction site at {wp_label}.")
-            construction_empty.remove_class("hidden")
-        else:
-            is_complete = bool(self._construction.get("isComplete"))
-            state_badge = "COMPLETE" if is_complete else "UNDER CONSTRUCTION"
-            construction_header.update(f"WAYPOINT CONSTRUCTION // {wp_label} [{state_badge}]")
-            construction_empty.add_class("hidden")
-            materials = self._construction.get("materials", [])
-            if isinstance(materials, list):
-                for mat in materials:
-                    if not isinstance(mat, dict):
-                        continue
+        with construction_table.prevent(DataTable.RowHighlighted, DataTable.RowSelected):
+            construction_table.clear()
+            if not self._construction:
+                construction_header.update(f"WAYPOINT CONSTRUCTION // {wp_label}")
+                construction_empty.update(f"No active construction site at {wp_label}.")
+                construction_empty.remove_class("hidden")
+            else:
+                is_complete = bool(self._construction.get("isComplete"))
+                state_badge = "COMPLETE" if is_complete else "UNDER CONSTRUCTION"
+                construction_header.update(
+                    _with_page(
+                        f"WAYPOINT CONSTRUCTION // {wp_label} [{state_badge}]",
+                        self._construction_page,
+                        m_total_pages,
+                    )
+                )
+                construction_empty.add_class("hidden")
+                permanent_materials = {
+                    str(m.get("tradeSymbol") or ""): HINT_LETTERS[idx]
+                    for idx, m in enumerate(self._materials)
+                    if idx < len(HINT_LETTERS) and m.get("tradeSymbol")
+                }
+                for mat in self._visible_materials:
                     sym = str(mat.get("tradeSymbol") or "")
-                    if not sym:
-                        continue
                     fulfilled = int(mat.get("fulfilled") or 0)
                     required = int(mat.get("required") or 0)
                     remaining = max(0, required - fulfilled)
-                    self._materials.append(mat)
+                    active_hint = self._material_hints.get(sym)
                     construction_table.add_row(
+                        _hint_cell(
+                            active_hint or permanent_materials.get(sym),
+                            active=active_hint is not None,
+                        ),
                         sym,
                         str(fulfilled),
                         str(required),
                         str(remaining),
                         key=sym,
                     )
+            if construction_table.row_count > 0:
+                construction_table.move_cursor(
+                    row=min(prev_m_row, construction_table.row_count - 1)
+                )
 
         self._update_contract_detail_and_buttons()
 
@@ -291,8 +499,10 @@ class ContractView(Vertical):
             return None
         table = self.query_one("#contracts-table", DataTable)
         idx = table.cursor_row
-        if 0 <= idx < len(self._contracts):
-            return self._contracts[idx]
+        if 0 <= idx < len(self._visible_contracts):
+            return self._visible_contracts[idx]
+        if self._visible_contracts:
+            return self._visible_contracts[0]
         return self._contracts[0]
 
     def _selected_material(self) -> dict[str, Any] | None:
@@ -300,8 +510,10 @@ class ContractView(Vertical):
             return None
         table = self.query_one("#construction-table", DataTable)
         idx = table.cursor_row
-        if 0 <= idx < len(self._materials):
-            return self._materials[idx]
+        if 0 <= idx < len(self._visible_materials):
+            return self._visible_materials[idx]
+        if self._visible_materials:
+            return self._visible_materials[0]
         return self._materials[0]
 
     def _ship_cargo_units(self, trade_symbol: str) -> int:

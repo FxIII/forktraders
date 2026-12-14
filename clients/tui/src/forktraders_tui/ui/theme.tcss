@@ -123,6 +123,27 @@ TabPane {
     background: $bg-screen;
 }
 
+#command-bar {
+    dock: bottom;
+    height: 1;
+    width: 100%;
+    background: $bg-panel-alt;
+    color: $fg-green-dim;
+    padding: 0 1;
+}
+
+#command-bar.-active {
+    background: $bg-highlight;
+    color: $fg-amber;
+    text-style: bold;
+}
+
+#command-bar.-danger {
+    background: #2b1212;
+    color: $fg-red;
+    text-style: bold;
+}
+
 Footer {
     background: $bg-panel;
     color: $fg-green-dim;

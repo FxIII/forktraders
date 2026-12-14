@@ -10,7 +10,8 @@ from pathlib import Path
 from typing import Any
 
 DEFAULT_BASE_URL = "http://localhost:8080"
-DEFAULT_PROFILE_PATH = Path.home() / ".config" / "forktraders-tui" / "profile.json"
+DEFAULT_PROFILE_PATH = Path.home() / ".config" / "forktraders-tui" / "profiles.json"
+DEFAULT_PROFILE_NAME = "default"
 
 
 def _normalize_url(url: str) -> str:
@@ -24,6 +25,7 @@ class TuiProfile:
     base_url: str = DEFAULT_BASE_URL
     token: str = ""
     agent_symbol: str = ""
+    name: str = DEFAULT_PROFILE_NAME
 
     @property
     def is_configured(self) -> bool:
@@ -39,7 +41,7 @@ class TuiProfile:
         }
 
     @classmethod
-    def from_dict(cls, data: Mapping[str, Any]) -> TuiProfile:
+    def from_dict(cls, data: Mapping[str, Any], *, name: str = DEFAULT_PROFILE_NAME) -> TuiProfile:
         """Deserialize profile from a mapping, falling back to safe defaults."""
         raw_url = data.get("base_url")
         raw_token = data.get("token")
@@ -48,11 +50,11 @@ class TuiProfile:
         base_url = _normalize_url(raw_url) if isinstance(raw_url, str) and raw_url.strip() else DEFAULT_BASE_URL
         token = raw_token.strip() if isinstance(raw_token, str) else ""
         agent_symbol = raw_agent.strip() if isinstance(raw_agent, str) else ""
-        return cls(base_url=base_url, token=token, agent_symbol=agent_symbol)
+        return cls(base_url=base_url, token=token, agent_symbol=agent_symbol, name=name)
 
 
 class ProfileStore:
-    """Loads and saves `TuiProfile` from disk with `FT_URL` / `FT_TOKEN` env overrides."""
+    """Loads and saves multi-profile `profiles.json` with `FT_URL` / `FT_TOKEN` env overrides."""
 
     def __init__(
         self,
@@ -63,16 +65,57 @@ class ProfileStore:
         self.path = Path(path) if path is not None else DEFAULT_PROFILE_PATH
         self._env = env
 
-    def load(self) -> TuiProfile:
-        """Load profile from disk and overlay `FT_URL` and `FT_TOKEN` environment variables."""
-        profile = TuiProfile()
+    def _read_raw(self) -> tuple[str, dict[str, TuiProfile]]:
+        default_name = DEFAULT_PROFILE_NAME
+        profiles: dict[str, TuiProfile] = {}
         if self.path.is_file():
             try:
                 raw = json.loads(self.path.read_text(encoding="utf-8"))
                 if isinstance(raw, Mapping):
-                    profile = TuiProfile.from_dict(raw)
+                    raw_default = raw.get("default")
+                    if isinstance(raw_default, str) and raw_default.strip():
+                        default_name = raw_default.strip()
+                    raw_profiles = raw.get("profiles")
+                    if isinstance(raw_profiles, Mapping):
+                        for name, entry in raw_profiles.items():
+                            if isinstance(name, str) and name.strip() and isinstance(entry, Mapping):
+                                clean = name.strip()
+                                profiles[clean] = TuiProfile.from_dict(entry, name=clean)
             except (OSError, json.JSONDecodeError):
-                profile = TuiProfile()
+                return (DEFAULT_PROFILE_NAME, {})
+        return (default_name, profiles)
+
+    def _write_raw(self, default_name: str, profiles: dict[str, TuiProfile]) -> Path:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        payload = {
+            "default": default_name,
+            "profiles": {name: p.to_dict() for name, p in profiles.items()},
+        }
+        self.path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+        try:
+            self.path.chmod(0o600)
+        except OSError:
+            pass
+        return self.path
+
+    def list_profiles(self) -> tuple[str, dict[str, TuiProfile]]:
+        """Return `(default_profile_name, {name: TuiProfile})` from `profiles.json`."""
+        return self._read_raw()
+
+    def load(self, name: str | None = None) -> TuiProfile:
+        """Load the requested or default profile and overlay `FT_URL` / `FT_TOKEN`."""
+        default_name, profiles = self._read_raw()
+        target_name = (name or "").strip() or default_name
+        profile = profiles.get(target_name)
+        if profile is None:
+            profile = TuiProfile(name=target_name)
+        else:
+            profile = TuiProfile(
+                base_url=profile.base_url,
+                token=profile.token,
+                agent_symbol=profile.agent_symbol,
+                name=target_name,
+            )
 
         env = self._env if self._env is not None else os.environ
         env_url = env.get("FT_URL", "").strip()
@@ -85,16 +128,22 @@ class ProfileStore:
 
         return profile
 
-    def save(self, profile: TuiProfile) -> Path:
-        """Persist profile to disk (creating parent directories as needed)."""
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        payload = json.dumps(profile.to_dict(), indent=2) + "\n"
-        self.path.write_text(payload, encoding="utf-8")
-        try:
-            self.path.chmod(0o600)
-        except OSError:
-            pass
-        return self.path
+    def save(self, profile: TuiProfile, *, name: str | None = None) -> Path:
+        """Persist `profile` into `profiles.json` and mark it as `default`."""
+        _, profiles = self._read_raw()
+        target_name = (name or profile.name or DEFAULT_PROFILE_NAME).strip() or DEFAULT_PROFILE_NAME
+        profile.name = target_name
+        profiles[target_name] = profile
+        return self._write_raw(target_name, profiles)
+
+    def switch(self, name: str) -> TuiProfile | None:
+        """Switch `default` to an existing profile in `profiles.json` and return it."""
+        _, profiles = self._read_raw()
+        target_name = name.strip()
+        if target_name not in profiles:
+            return None
+        self._write_raw(target_name, profiles)
+        return self.load(target_name)
 
     def clear(self) -> None:
         """Remove the persisted profile file if it exists."""

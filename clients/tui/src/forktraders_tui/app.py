@@ -2,14 +2,16 @@
 
 from __future__ import annotations
 
+import argparse
 from collections.abc import Callable
 from typing import Any
 
 from textual import events
-from textual.app import App, ComposeResult
+from textual.app import App, ComposeResult, SystemCommand
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical
 from textual.css.query import NoMatches
+from textual.screen import Screen
 from textual.widgets import Button, ContentSwitcher, DataTable, Footer, Input, Static
 
 from forktraders_tui.client import ApiError, SocketIOClient, SpaceTradersClient
@@ -315,6 +317,35 @@ class ForkTradersTuiApp(App[None]):
             )
 
         self.run_worker(self._apply_login_profile(profile), exclusive=True)
+
+    def get_system_commands(self, screen: Screen[Any]) -> Any:
+        yield from super().get_system_commands(screen)
+        yield SystemCommand(
+            "Add / Edit Profile (Login)",
+            "Open authentication dialog to add or edit a server profile",
+            self.action_open_login,
+        )
+        default_name, profiles = self.profile_store.list_profiles()
+        for name, prof in profiles.items():
+            marker = " [default]" if name == default_name else ""
+            yield SystemCommand(
+                f"Switch Profile: {name}{marker}",
+                f"{prof.base_url} ({prof.agent_symbol or 'auto'})",
+                lambda n=name: self._switch_to_profile(n),
+            )
+
+    def action_open_login(self) -> None:
+        self.push_screen(
+            LoginModal(self.profile),
+            callback=self._on_login_dismissed,
+        )
+
+    def _switch_to_profile(self, name: str) -> None:
+        switched = self.profile_store.switch(name)
+        if switched is None:
+            return
+        self.profile = switched
+        self.run_worker(self._apply_login_profile(switched), exclusive=True)
 
     async def _apply_login_profile(self, profile: TuiProfile) -> None:
         if self._owns_client:
@@ -2024,7 +2055,15 @@ class ForkTradersTuiApp(App[None]):
 
 def main() -> None:
     """Entrypoint for the `forktraders-tui` console script."""
-    app = ForkTradersTuiApp()
+    parser = argparse.ArgumentParser(description="ForkTraders CRT-Deck TUI")
+    parser.add_argument(
+        "--profile",
+        help="Named profile from ~/.config/forktraders-tui/profiles.json",
+    )
+    args, _ = parser.parse_known_args()
+    store = ProfileStore()
+    profile = store.load(args.profile) if args.profile else None
+    app = ForkTradersTuiApp(profile=profile, profile_store=store)
     app.run()
 
 

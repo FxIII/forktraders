@@ -68,6 +68,13 @@ class LoginModal(ModalScreen[TuiProfile | None]):
                     id="btn-mode-register",
                 )
 
+            yield Label("Profile Name", classes="modal-label")
+            yield Input(
+                value=self._initial.name or "default",
+                placeholder="default / official / vps",
+                id="login-profile-name",
+            )
+
             yield Label("Server URL", classes="modal-label")
             yield Input(
                 value=self._initial.base_url or DEFAULT_BASE_URL,
@@ -156,6 +163,9 @@ class LoginModal(ModalScreen[TuiProfile | None]):
         await self._submit()
 
     async def _submit(self) -> None:
+        profile_name = (
+            self.query_one("#login-profile-name", Input).value.strip() or "default"
+        )
         base_url = self.query_one("#login-url", Input).value.strip().rstrip("/")
         if not base_url:
             self._set_error("Server URL is required.")
@@ -172,6 +182,7 @@ class LoginModal(ModalScreen[TuiProfile | None]):
                     base_url=base_url,
                     token=token,
                     agent_symbol=agent_symbol,
+                    name=profile_name,
                 )
             )
             return
@@ -230,5 +241,6 @@ class LoginModal(ModalScreen[TuiProfile | None]):
                 base_url=base_url,
                 token=token,
                 agent_symbol=registered_symbol,
+                name=profile_name,
             )
         )

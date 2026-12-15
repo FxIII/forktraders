@@ -15,14 +15,104 @@ from textual.widgets import DataTable, Static
 if TYPE_CHECKING:
     from forktraders_tui.store import StateStore
 
+_HINT_LOWER = "abcdefghijklmnopqrstuvwxyz"
 HINT_LETTERS = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+_NON_ASTEROID_FIRST = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUV"
+
+
+def _asteroid_quadrant(wp: dict[str, Any]) -> str:
+    x = float(wp.get("x", 0))
+    y = float(wp.get("y", 0))
+    if y >= 0:
+        return "W" if x < 0 else "X"
+    return "Y" if x < 0 else "Z"
+
+
+def _generate_hint_codes(count: int) -> list[str]:
+    if count <= len(HINT_LETTERS):
+        return list(HINT_LETTERS[:count])
+    if count <= len(_HINT_LOWER) * len(_HINT_LOWER):
+        first_pool, second_pool = _HINT_LOWER, _HINT_LOWER
+    elif count <= len(_HINT_LOWER) * len(HINT_LETTERS):
+        first_pool, second_pool = _HINT_LOWER, HINT_LETTERS
+    else:
+        first_pool, second_pool = HINT_LETTERS, HINT_LETTERS
+    codes: list[str] = []
+    for a in first_pool:
+        for b in second_pool:
+            codes.append(f"{a}{b}")
+            if len(codes) >= count:
+                return codes
+    return codes
+
+
+def _organize_waypoints_and_codes(
+    waypoints: list[dict[str, Any]],
+) -> tuple[list[dict[str, Any]], dict[str, str]]:
+    """Order non-asteroid roots (+ orbitals) first, asteroids last, and assign stable hint codes."""
+    non_asteroids = [w for w in waypoints if str(w.get("type") or "") != "ASTEROID"]
+    asteroids = [w for w in waypoints if str(w.get("type") or "") == "ASTEROID"]
+
+    by_sym: dict[str, dict[str, Any]] = {}
+    for w in non_asteroids:
+        sym = str(w.get("symbol") or "")
+        if sym:
+            by_sym[sym] = w
+
+    children_by_parent: dict[str, list[dict[str, Any]]] = {}
+    roots: list[dict[str, Any]] = []
+    for w in non_asteroids:
+        parent = str(w.get("orbits") or "")
+        if parent and parent in by_sym:
+            children_by_parent.setdefault(parent, []).append(w)
+        else:
+            roots.append(w)
+
+    ordered: list[dict[str, Any]] = []
+    codes: dict[str, str] = {}
+
+    if len(roots) <= len(_NON_ASTEROID_FIRST):
+        root_prefixes = list(_NON_ASTEROID_FIRST[: len(roots)])
+    else:
+        root_prefixes = [
+            f"{a}{b}"
+            for a in _NON_ASTEROID_FIRST
+            for b in HINT_LETTERS
+        ][: len(roots)]
+
+    for prefix, root in zip(root_prefixes, roots):
+        rsym = str(root.get("symbol") or "")
+        kids = children_by_parent.get(rsym, [])
+        ordered.append(root)
+        if not kids:
+            if rsym:
+                codes[rsym] = prefix
+        else:
+            group = [root, *kids]
+            sub_codes = _generate_hint_codes(len(group))
+            for sub, item in zip(sub_codes, group):
+                isym = str(item.get("symbol") or "")
+                if isym:
+                    codes[isym] = f"{prefix}{sub}"
+            ordered.extend(kids)
+
+    for q in ("W", "X", "Y", "Z"):
+        q_asts = [a for a in asteroids if _asteroid_quadrant(a) == q]
+        q_codes = _generate_hint_codes(len(q_asts))
+        for sub, ast in zip(q_codes, q_asts):
+            ordered.append(ast)
+            asym = str(ast.get("symbol") or "")
+            if asym:
+                codes[asym] = f"{q}{sub}"
+
+    return ordered, codes
 
 
 def _hint_cell(letter: str | None, *, active: bool = False) -> Text:
     if letter:
         style = "bold #ffb000" if active else "#4a7360"
-        return Text(f"{letter} ", style=style)
-    return Text("  ")
+        return Text(f"{letter:<3}", style=style)
+    return Text("   ")
 
 _WAYPOINT_ICONS: dict[str, tuple[str, str]] = {
     "PLANET": ("●", "#39ff9c"),
@@ -100,6 +190,12 @@ def render_radar_map(
             grid[row][ox] = ("│", "#1b3329")
         grid[oy][ox] = ("┼", "#28503f")
 
+    if any(str(w.get("type") or "") == "ASTEROID" for w in waypoints):
+        grid[0][0] = ("W", "bold #ffb000")
+        grid[0][width - 1] = ("X", "bold #ffb000")
+        grid[height - 1][0] = ("Y", "bold #ffb000")
+        grid[height - 1][width - 1] = ("Z", "bold #ffb000")
+
     wp_coords: dict[str, tuple[int, int]] = {}
     selected_pos: tuple[int, int] | None = None
 
@@ -169,6 +265,7 @@ class SectorRadar(Horizontal):
         super().__init__(id=id)
         self._system_symbol: str = "---"
         self._waypoints: list[dict[str, Any]] = []
+        self._permanent_codes: dict[str, str] = {}
         self._ships: dict[str, dict[str, Any]] = {}
         self._selected_waypoint: str | None = None
         self._selected_ship: str | None = None
@@ -177,6 +274,7 @@ class SectorRadar(Horizontal):
         self._page_size: int | None = page_size
         self._page: int = 0
         self._hints: dict[str, str] = {}
+        self._hint_prefix: str = ""
         self._syncing: bool = False
 
     def compose(self) -> ComposeResult:
@@ -190,7 +288,7 @@ class SectorRadar(Horizontal):
 
     def on_mount(self) -> None:
         table = self.query_one("#waypoints-table", DataTable)
-        table.add_column("", width=2, key="_hint")
+        table.add_column("", width=4, key="_hint")
         table.add_columns("SYMBOL", "TYPE", "COORDS", "DIST", "TRAITS")
         self._render_map()
 
@@ -239,15 +337,15 @@ class SectorRadar(Horizontal):
             }
         else:
             assigned: dict[str, str] = {}
-            for idx, wp in enumerate(self._waypoints):
-                if idx >= len(HINT_LETTERS):
-                    break
+            for wp in self._waypoints:
                 sym = str(wp.get("symbol") or "")
                 if not sym:
                     continue
                 if predicate is not None and not predicate(wp):
                     continue
-                assigned[sym] = HINT_LETTERS[idx]
+                code = self._permanent_codes.get(sym)
+                if code:
+                    assigned[sym] = code
             self._hints = assigned
 
         if self.is_mounted:
@@ -257,11 +355,20 @@ class SectorRadar(Horizontal):
 
         return {letter: wp_sym for wp_sym, letter in self._hints.items()}
 
+    def set_hint_prefix(self, prefix: str) -> None:
+        """Dim hints not matching `prefix` during multi-char chord entry."""
+        if self._hint_prefix == prefix:
+            return
+        self._hint_prefix = prefix
+        if self.is_mounted:
+            self._table_signature = None
+            ship_x, ship_y = self._active_ship_coords()
+            self._rebuild_table(ship_x, ship_y)
+
     def clear_hints(self) -> None:
         """Remove all active waypoint hint badges."""
-        if not self._hints:
-            return
         self._hints = {}
+        self._hint_prefix = ""
         if self.is_mounted:
             self._table_signature = None
             ship_x, ship_y = self._active_ship_coords()
@@ -278,7 +385,7 @@ class SectorRadar(Horizontal):
     ) -> None:
         """Update sector waypoints, fleet overlay, and table rows."""
         self._system_symbol = system_symbol or "---"
-        self._waypoints = list(waypoints)
+        self._waypoints, self._permanent_codes = _organize_waypoints_and_codes(list(waypoints))
         self._ships = dict(ships)
         self._selected_ship = selected_ship
         if selected_waypoint is not None:
@@ -311,6 +418,7 @@ class SectorRadar(Horizontal):
             self._page,
             page_size,
             tuple(sorted(self._hints.items())),
+            self._hint_prefix,
         )
 
         if sig != self._table_signature:
@@ -364,11 +472,7 @@ class SectorRadar(Horizontal):
         self._page = min(self._page, total_pages - 1)
         start = self._page * page_size
         page_waypoints = self._waypoints[start : start + page_size]
-        permanent_letters = {
-            str(wp.get("symbol") or ""): HINT_LETTERS[idx]
-            for idx, wp in enumerate(self._waypoints)
-            if idx < len(HINT_LETTERS) and wp.get("symbol")
-        }
+        permanent_letters = self._permanent_codes
 
         self._syncing = True
         try:
@@ -396,14 +500,18 @@ class SectorRadar(Horizontal):
                         traits_str += f" +{len(trait_names) - 3}"
 
                     self._row_symbols.append(sym)
+                    is_child = bool(wp.get("orbits")) and wp_type != "ASTEROID"
                     active_hint = self._hints.get(sym)
+                    is_lit = active_hint is not None and (
+                        not self._hint_prefix or active_hint.startswith(self._hint_prefix)
+                    )
                     table.add_row(
                         _hint_cell(
                             active_hint or permanent_letters.get(sym),
-                            active=active_hint is not None,
+                            active=is_lit,
                         ),
-                        _short_wp(sym),
-                        wp_type,
+                        f" {_short_wp(sym)}" if is_child else _short_wp(sym),
+                        f" {wp_type}" if is_child else wp_type,
                         f"({int(x)},{int(y)})",
                         dist_str,
                         traits_str,

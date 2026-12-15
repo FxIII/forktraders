@@ -199,6 +199,7 @@ class ForkTradersTuiApp(App[None]):
         self._chord_widget: Any | None = None
         self._chord_target: str | None = None
         self._chord_hints: dict[str, Any] = {}
+        self._chord_prefix: str = ""
         self._chord_context: dict[str, Any] = {}
         self._command_bar_notice: str | None = None
 
@@ -475,11 +476,12 @@ class ForkTradersTuiApp(App[None]):
                 )
             except NoMatches:
                 self._schedule_refresh()
-            base.query_one("#ship-bridge", ShipBridge).update_from_store(
-                self.store,
-                procedure_runner=self.procedure_runner,
-            )
-            base.query_one("#sector-radar", SectorRadar).update_from_store(self.store)
+            if self._active_tab == "ops-view":
+                base.query_one("#ship-bridge", ShipBridge).update_from_store(
+                    self.store,
+                    procedure_runner=self.procedure_runner,
+                )
+                base.query_one("#sector-radar", SectorRadar).update_from_store(self.store)
 
             ship = self._selected_ship()
             ship_sym = self.store.selected_ship_symbol
@@ -543,8 +545,8 @@ class ForkTradersTuiApp(App[None]):
             else:
                 btn.remove_class("-active")
 
-        self._refresh_all_views()
         self._update_command_bar()
+        self.call_after_refresh(self._refresh_all_views)
 
         wp_sym = self._active_waypoint_symbol()
         sys_sym = _system_from_waypoint(wp_sym)
@@ -629,6 +631,7 @@ class ForkTradersTuiApp(App[None]):
         self._chord_widget = None
         self._chord_target = None
         self._chord_hints = {}
+        self._chord_prefix = ""
         self._chord_context = {}
         self._command_bar_notice = notice
         self._clear_all_hints()
@@ -690,8 +693,9 @@ class ForkTradersTuiApp(App[None]):
                 if page_info is not None
                 else self._widget_page_info(self._chord_widget, self._chord_target)
             )
+            prefix_part = f" {self._chord_prefix}_" if self._chord_prefix else ""
             bar.update(
-                f"CMD: [{self._chord_label}] > scegli [a-z] | "
+                f"CMD: [{self._chord_label}] >{prefix_part} scegli target | "
                 f"Space: pag {cur_page}/{total_pages} | 1-4: Tab | Esc: annulla"
             )
             return
@@ -723,6 +727,7 @@ class ForkTradersTuiApp(App[None]):
         self._chord_widget = widget
         self._chord_target = target
         self._chord_hints = dict(hints)
+        self._chord_prefix = ""
         self._chord_context = dict(context or {})
         self._command_bar_notice = None
         if len(hints) == 1 and verb in _AUTO_SELECT_SINGLE_VERBS:
@@ -829,8 +834,20 @@ class ForkTradersTuiApp(App[None]):
             if target_letter is not None:
                 event.prevent_default()
                 event.stop()
-                if target_letter in self._chord_hints:
-                    self._resolve_chord_target(target_letter)
+                candidate = self._chord_prefix + target_letter
+                if candidate in self._chord_hints:
+                    self._chord_prefix = ""
+                    self._resolve_chord_target(candidate)
+                elif any(k.startswith(candidate) and k != candidate for k in self._chord_hints):
+                    self._chord_prefix = candidate
+                    if isinstance(self._chord_widget, SectorRadar):
+                        self._chord_widget.set_hint_prefix(candidate)
+                    self._update_command_bar()
+                elif self._chord_prefix:
+                    self._chord_prefix = ""
+                    if isinstance(self._chord_widget, SectorRadar):
+                        self._chord_widget.set_hint_prefix("")
+                    self._update_command_bar()
                 return
             event.prevent_default()
             event.stop()

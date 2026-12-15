@@ -548,8 +548,8 @@ async def test_navigate_chord_including_page_2_hint_without_turning_page() -> No
         radar.update_from_store(app.store)
         await pilot.pause()
 
-        # Page 1 has W1 (current, fixed 'a', excluded), W2 (b), W3 (c), W4 (d).
-        # Page 2 has W5 (e), W6 (f), W7 (g), W8 (h).
+        # Page 1 has W1 (PLANET, fixed 'a', excluded), W2 (Xa), W3 (Xb), W4 (Xc).
+        # Page 2 has W5 (Xd), W6 (Xe), W7 (Xf), W8 (Xg).
         await pilot.press("n")
         await pilot.pause()
         assert app._chord_state == "CHOOSING_TARGET"
@@ -557,8 +557,11 @@ async def test_navigate_chord_including_page_2_hint_without_turning_page() -> No
         assert "NAVIGATE" in str(bar.render())
         assert "1/2" in str(bar.render())
 
-        # Press 'e' (on page 2) directly without pressing Space
-        await pilot.press("e")
+        # Press 'X' then 'd' (quadrant X asteroid on page 2) directly without pressing Space
+        await pilot.press("X")
+        await pilot.pause()
+        assert app._chord_prefix == "X"
+        await pilot.press("d")
         await pilot.pause()
         client.navigate.assert_awaited_once_with("TESTER-1", "X1-TEST-W5")
         assert app._chord_state == "IDLE"

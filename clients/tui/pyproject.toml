@@ -12,6 +12,7 @@ dependencies = [
 
 [project.scripts]
 forktraders-tui = "forktraders_tui.app:main"
+forktraders-fsm-studio = "forktraders_tui.fsm_studio.server:main"
 
 [build-system]
 requires = ["hatchling"]

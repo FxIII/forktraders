@@ -1,0 +1,2429 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>ForkTraders FSM Studio</title>
+<style>
+  :root {
+    --bg-canvas: #0b0e14;
+    --bg-panel: #111620;
+    --bg-card: #161c28;
+    --bg-card-hover: #1b2232;
+    --bg-elevated: #1e2636;
+    --bg-input: #0e131c;
+    --border: #252d3d;
+    --border-strong: #364158;
+    --text-primary: #e6edf7;
+    --text-secondary: #9aa7bd;
+    --text-muted: #647189;
+
+    --accent-initial: #34d399;
+    --accent-state: #38bdf8;
+    --accent-custom: #f472b6;
+    --accent-wait: #f59e0b;
+    --accent-error: #fb7185;
+    --accent-portal: #a78bfa;
+    --accent-guard: #fbbf24;
+    --accent-post: #c084fc;
+    --accent-event: #60a5fa;
+    --accent-sim: #22d3ee;
+
+    --font-sans: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
+    --font-mono: ui-monospace, "JetBrains Mono", "SF Mono", Menlo, Consolas, monospace;
+    --radius-sm: 6px;
+    --radius-md: 10px;
+    --radius-lg: 12px;
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+
+  body {
+    font-family: var(--font-sans);
+    background: var(--bg-canvas);
+    color: var(--text-primary);
+    height: 100vh;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    font-size: 13px;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  /* ── Topbar ── */
+  header.topbar {
+    height: 48px;
+    background: var(--bg-panel);
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0 16px;
+    gap: 12px;
+    flex-shrink: 0;
+    z-index: 20;
+  }
+
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    font-weight: 600;
+    letter-spacing: -0.01em;
+    min-width: 0;
+  }
+
+  .brand-dot {
+    width: 9px;
+    height: 9px;
+    border-radius: 50%;
+    background: var(--accent-state);
+    box-shadow: 0 0 10px rgba(56, 189, 248, 0.7);
+    flex-shrink: 0;
+  }
+
+  .badge {
+    font-size: 11px;
+    font-weight: 500;
+    padding: 2px 8px;
+    border-radius: 999px;
+    border: 1px solid var(--border-strong);
+    color: var(--text-secondary);
+    background: var(--bg-elevated);
+    white-space: nowrap;
+  }
+  .badge.ok { border-color: rgba(52, 211, 153, 0.35); color: var(--accent-initial); background: rgba(52, 211, 153, 0.08); }
+  .badge.warn { border-color: rgba(245, 158, 11, 0.4); color: var(--accent-wait); background: rgba(245, 158, 11, 0.08); }
+  .badge.err { border-color: rgba(251, 113, 133, 0.45); color: var(--accent-error); background: rgba(251, 113, 133, 0.1); }
+  .badge.readonly { border-color: rgba(245, 158, 11, 0.35); color: var(--accent-wait); background: rgba(245, 158, 11, 0.08); }
+  .badge.user { border-color: rgba(56, 189, 248, 0.35); color: var(--accent-state); background: rgba(56, 189, 248, 0.08); }
+
+  .segmented {
+    display: inline-flex;
+    background: var(--bg-input);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    padding: 2px;
+    gap: 2px;
+  }
+  .segmented button {
+    background: transparent;
+    border: none;
+    color: var(--text-secondary);
+    font-family: var(--font-sans);
+    font-size: 12px;
+    font-weight: 500;
+    padding: 5px 12px;
+    border-radius: 4px;
+    cursor: pointer;
+    transition: all 0.15s ease;
+  }
+  .segmented button:hover { color: var(--text-primary); }
+  .segmented button.active {
+    background: var(--bg-elevated);
+    color: var(--text-primary);
+    box-shadow: 0 1px 2px rgba(0,0,0,0.3);
+  }
+
+  .topbar-right {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .btn {
+    background: var(--bg-elevated);
+    border: 1px solid var(--border-strong);
+    color: var(--text-primary);
+    font-family: var(--font-sans);
+    font-size: 12px;
+    font-weight: 500;
+    padding: 5px 11px;
+    border-radius: var(--radius-sm);
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    transition: all 0.15s ease;
+    white-space: nowrap;
+  }
+  .btn:hover:not(:disabled) { background: #263044; border-color: #4a5773; }
+  .btn:disabled { opacity: 0.45; cursor: not-allowed; }
+  .btn.primary {
+    background: rgba(56, 189, 248, 0.16);
+    border-color: rgba(56, 189, 248, 0.55);
+    color: #bae6fd;
+  }
+  .btn.primary:hover:not(:disabled) { background: rgba(56, 189, 248, 0.26); }
+  .btn.danger {
+    background: rgba(251, 113, 133, 0.1);
+    border-color: rgba(251, 113, 133, 0.4);
+    color: #fda4af;
+  }
+  .btn.danger:hover:not(:disabled) { background: rgba(251, 113, 133, 0.2); }
+  .btn.sim-active {
+    background: rgba(34, 211, 238, 0.15);
+    border-color: var(--accent-sim);
+    color: var(--accent-sim);
+  }
+  .btn-xs { padding: 3px 7px; font-size: 11px; }
+
+  /* ── Main 3-Pane Workspace ── */
+  .workspace {
+    flex: 1;
+    display: grid;
+    grid-template-columns: 252px 1fr 336px;
+    min-height: 0;
+  }
+
+  aside.left-rail, aside.inspector {
+    background: var(--bg-panel);
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    overflow-y: auto;
+  }
+  aside.left-rail { border-right: 1px solid var(--border); }
+  aside.inspector { border-left: 1px solid var(--border); }
+
+  .rail-section {
+    padding: 13px 14px;
+    border-bottom: 1px solid var(--border);
+  }
+  .rail-title {
+    font-size: 10px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    color: var(--text-muted);
+    margin-bottom: 9px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+  }
+
+  .proc-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 7px 9px;
+    border-radius: var(--radius-sm);
+    cursor: pointer;
+    color: var(--text-secondary);
+    margin-bottom: 3px;
+    border: 1px solid transparent;
+    transition: all 0.12s ease;
+    gap: 6px;
+  }
+  .proc-item:hover { background: var(--bg-card); color: var(--text-primary); }
+  .proc-item.active {
+    background: rgba(56, 189, 248, 0.1);
+    border-color: rgba(56, 189, 248, 0.35);
+    color: var(--text-primary);
+    font-weight: 600;
+  }
+  .proc-sub {
+    font-family: var(--font-mono);
+    font-size: 10px;
+    color: var(--text-muted);
+  }
+
+  .global-rule-card {
+    background: var(--bg-card);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    padding: 7px 9px;
+    margin-bottom: 5px;
+    cursor: pointer;
+    transition: border-color 0.15s ease;
+  }
+  .global-rule-card:hover { border-color: var(--border-strong); }
+  .global-rule-card.selected { border-color: var(--accent-wait); background: rgba(245, 158, 11, 0.07); }
+  .global-rule-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 3px;
+  }
+  .global-rule-arrow {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: var(--text-secondary);
+  }
+
+  .custom-method-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 6px 8px;
+    border-radius: var(--radius-sm);
+    background: rgba(244, 114, 182, 0.06);
+    border: 1px solid rgba(244, 114, 182, 0.22);
+    margin-bottom: 5px;
+    cursor: pointer;
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    color: #f9a8d4;
+  }
+  .custom-method-item:hover, .custom-method-item.selected {
+    border-color: var(--accent-custom);
+    background: rgba(244, 114, 182, 0.14);
+    color: #fff;
+  }
+
+  kbd {
+    font-family: var(--font-mono);
+    font-size: 10px;
+    font-weight: 600;
+    padding: 1px 5px;
+    border-radius: 4px;
+    background: #232b3c;
+    border: 1px solid #3c4861;
+    border-bottom-width: 2px;
+    color: var(--text-primary);
+    display: inline-block;
+    line-height: 1.3;
+  }
+
+  /* ── Center Canvas ── */
+  main.canvas-wrap {
+    position: relative;
+    overflow: auto;
+    background-color: var(--bg-canvas);
+    background-image: radial-gradient(#1f2636 1px, transparent 1px);
+    background-size: 20px 20px;
+  }
+
+  .canvas-stage {
+    position: relative;
+    min-width: 1180px;
+    min-height: 760px;
+    padding: 36px 40px 120px 40px;
+  }
+
+  svg.edges-layer {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 100%;
+    height: 100%;
+    pointer-events: none;
+    overflow: visible;
+    z-index: 1;
+  }
+
+  .edge-path {
+    fill: none;
+    stroke: #3c4a66;
+    stroke-width: 1.8;
+    transition: stroke 0.15s ease, stroke-width 0.15s ease;
+  }
+  .edge-path.to-portal {
+    stroke: #6f5ca8;
+    stroke-dasharray: 5 4;
+  }
+  .edge-path.highlighted {
+    stroke: var(--accent-state);
+    stroke-width: 2.8;
+    filter: drop-shadow(0 0 6px rgba(56, 189, 248, 0.45));
+  }
+  .edge-path.to-portal.highlighted {
+    stroke: var(--accent-portal);
+    filter: drop-shadow(0 0 6px rgba(167, 139, 250, 0.5));
+  }
+  .edge-path.sim-fired {
+    stroke: var(--accent-sim);
+    stroke-width: 3.2;
+    filter: drop-shadow(0 0 8px rgba(34, 211, 238, 0.65));
+  }
+
+  .nodes-layer { position: relative; z-index: 2; }
+
+  /* ── State Card ── */
+  .state-card {
+    position: absolute;
+    width: 284px;
+    background: var(--bg-card);
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius-md);
+    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.42);
+    transition: border-color 0.15s ease, box-shadow 0.15s ease;
+    user-select: none;
+  }
+  .state-card:hover { border-color: #526282; }
+  .state-card.selected {
+    border-color: var(--accent-state);
+    box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.25), 0 12px 32px rgba(0, 0, 0, 0.55);
+  }
+  .state-card.portal-target-pulse {
+    border-color: var(--accent-portal);
+    box-shadow: 0 0 0 3px rgba(167, 139, 250, 0.35), 0 0 24px rgba(167, 139, 250, 0.3);
+  }
+  .state-card.sim-current {
+    border-color: var(--accent-sim);
+    box-shadow: 0 0 0 3px rgba(34, 211, 238, 0.3), 0 0 28px rgba(34, 211, 238, 0.25);
+  }
+
+  .card-header {
+    padding: 9px 12px;
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    border-radius: var(--radius-md) var(--radius-md) 0 0;
+    cursor: pointer;
+    position: relative;
+  }
+  .card-header::before {
+    content: "";
+    position: absolute;
+    left: 0; top: 0; bottom: 0;
+    width: 3px;
+    border-radius: var(--radius-md) 0 0 0;
+    background: var(--accent-state);
+  }
+  .state-card.kind-initial .card-header::before { background: var(--accent-initial); }
+  .state-card.kind-wait .card-header::before { background: var(--accent-wait); }
+  .state-card.kind-custom .card-header::before { background: var(--accent-custom); }
+
+  .card-in-port {
+    position: absolute;
+    left: -6px;
+    top: 50%;
+    transform: translateY(-50%);
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+    background: var(--bg-canvas);
+    border: 2px solid var(--accent-state);
+  }
+  .state-card.kind-initial .card-in-port { display: none; }
+  .state-card.kind-wait .card-in-port { border-color: var(--accent-wait); }
+  .state-card.kind-custom .card-in-port { border-color: var(--accent-custom); }
+
+  .card-name {
+    font-family: var(--font-mono);
+    font-size: 13px;
+    font-weight: 700;
+    color: var(--text-primary);
+  }
+
+  .card-tag {
+    font-size: 9.5px;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    padding: 2px 6px;
+    border-radius: 4px;
+    background: rgba(56, 189, 248, 0.12);
+    color: var(--accent-state);
+  }
+  .state-card.kind-initial .card-tag { background: rgba(52, 211, 153, 0.14); color: var(--accent-initial); }
+  .state-card.kind-wait .card-tag { background: rgba(245, 158, 11, 0.14); color: var(--accent-wait); }
+  .state-card.kind-custom .card-tag { background: rgba(244, 114, 182, 0.16); color: var(--accent-custom); }
+
+  .card-ctx-bar {
+    padding: 4px 12px;
+    font-family: var(--font-mono);
+    font-size: 10px;
+    color: var(--text-muted);
+    background: rgba(0, 0, 0, 0.18);
+    border-bottom: 1px solid rgba(37, 45, 61, 0.6);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .card-ports { padding: 5px 0; }
+
+  .port-row {
+    position: relative;
+    padding: 6px 18px 6px 10px;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    cursor: pointer;
+    transition: background 0.12s ease;
+    border-left: 2px solid transparent;
+  }
+  .port-row:hover { background: var(--bg-card-hover); }
+  .port-row.selected {
+    background: rgba(56, 189, 248, 0.12);
+    border-left-color: var(--accent-state);
+  }
+  .port-row.sim-match {
+    background: rgba(34, 211, 238, 0.16);
+    border-left-color: var(--accent-sim);
+  }
+
+  .prio-num {
+    font-family: var(--font-mono);
+    font-size: 10px;
+    color: var(--text-muted);
+    width: 14px;
+    text-align: right;
+    flex-shrink: 0;
+  }
+
+  .port-content {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px;
+    min-width: 0;
+    flex: 1;
+  }
+
+  .tok-ev { font-family: var(--font-mono); font-size: 11.5px; font-weight: 600; color: var(--accent-event); }
+  .tok-guard { font-family: var(--font-mono); font-size: 10.5px; color: var(--accent-guard); background: rgba(251, 191, 36, 0.1); padding: 1px 5px; border-radius: 4px; }
+  .tok-pre { font-family: var(--font-mono); font-size: 10.5px; color: #93c5fd; background: rgba(147, 197, 253, 0.1); padding: 1px 5px; border-radius: 4px; }
+  .tok-post { font-family: var(--font-mono); font-size: 10.5px; color: var(--accent-post); background: rgba(192, 132, 252, 0.1); padding: 1px 5px; border-radius: 4px; }
+  .tok-fallback { font-size: 10px; font-style: italic; color: var(--text-muted); }
+
+  .out-dot {
+    position: absolute;
+    right: -6px;
+    top: 50%;
+    transform: translateY(-50%);
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+    background: var(--bg-card);
+    border: 2px solid #5a6b8c;
+  }
+  .port-row:hover .out-dot, .port-row.selected .out-dot { border-color: var(--accent-state); background: var(--accent-state); }
+  .port-row.to-portal .out-dot { border-color: var(--accent-portal); }
+  .port-row.self-loop .out-dot { border-color: var(--accent-initial); background: rgba(52, 211, 153, 0.25); }
+
+  .card-footer-inplace {
+    border-top: 1px dashed var(--border);
+    padding: 6px 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    background: rgba(11, 14, 20, 0.35);
+    border-radius: 0 0 var(--radius-md) var(--radius-md);
+  }
+  .inplace-chip {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    padding: 3px 7px;
+    border-radius: 4px;
+    background: rgba(52, 211, 153, 0.06);
+    border: 1px solid rgba(52, 211, 153, 0.22);
+    color: var(--text-secondary);
+    cursor: pointer;
+  }
+  .inplace-chip:hover { border-color: rgba(52, 211, 153, 0.55); color: var(--text-primary); }
+  .inplace-badge { font-size: 9.5px; color: var(--accent-initial); font-weight: 600; }
+
+  /* ── Portal Node ── */
+  .portal-node {
+    position: absolute;
+    height: 32px;
+    min-width: 128px;
+    padding: 0 12px 0 14px;
+    background: rgba(167, 139, 250, 0.08);
+    border: 1.5px dashed rgba(167, 139, 250, 0.55);
+    border-radius: 999px;
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    cursor: pointer;
+    transition: all 0.15s ease;
+    user-select: none;
+  }
+  .portal-node:hover {
+    background: rgba(167, 139, 250, 0.18);
+    border-color: var(--accent-portal);
+    transform: translateX(2px);
+  }
+  .portal-in-port {
+    position: absolute;
+    left: -5px;
+    top: 50%;
+    transform: translateY(-50%);
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--bg-canvas);
+    border: 2px solid var(--accent-portal);
+  }
+  .portal-icon { color: var(--accent-portal); font-weight: 700; font-size: 13px; }
+  .portal-label { font-family: var(--font-mono); font-size: 12px; font-weight: 600; color: #d8c8ff; }
+
+  /* ── Code / YAML Preview View ── */
+  .yaml-view {
+    display: none;
+    padding: 24px 32px;
+    max-width: 920px;
+  }
+  .yaml-view.visible { display: block; }
+  .yaml-code-box {
+    background: #0d111a;
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius-md);
+    padding: 18px 20px;
+    font-family: var(--font-mono);
+    font-size: 12.5px;
+    line-height: 1.65;
+    color: #d6e1f2;
+    white-space: pre;
+    overflow-x: auto;
+  }
+
+  /* ── Inspector ── */
+  .inspector-header {
+    padding: 14px;
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .inspector-title { font-family: var(--font-mono); font-size: 14px; font-weight: 700; margin-bottom: 3px; }
+  .inspector-subtitle { font-size: 11.5px; color: var(--text-secondary); }
+  .inspector-body { padding: 14px; display: flex; flex-direction: column; gap: 13px; }
+
+  .field-group { display: flex; flex-direction: column; gap: 5px; }
+  .field-row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .field-label {
+    font-size: 10.5px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: var(--text-muted);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  input.field-input, textarea.code-textarea, select.field-input {
+    background: var(--bg-input);
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius-sm);
+    padding: 7px 9px;
+    font-family: var(--font-mono);
+    font-size: 12px;
+    color: var(--text-primary);
+    width: 100%;
+    outline: none;
+  }
+  input.field-input:focus, textarea.code-textarea:focus, select.field-input:focus {
+    border-color: var(--accent-state);
+  }
+  input.field-input:disabled, textarea.code-textarea:disabled, select.field-input:disabled {
+    opacity: 0.65;
+    cursor: not-allowed;
+  }
+  textarea.code-textarea {
+    min-height: 220px;
+    line-height: 1.55;
+    resize: vertical;
+    tab-size: 4;
+  }
+
+  .prio-list { display: flex; flex-direction: column; gap: 6px; }
+  .prio-item {
+    background: var(--bg-card);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    padding: 7px 8px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+  }
+  .prio-item-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
+  .prio-item-line { font-family: var(--font-mono); font-size: 11px; color: var(--text-primary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .prio-item-dest { font-family: var(--font-mono); font-size: 10px; color: var(--text-muted); }
+  .prio-btns { display: flex; gap: 3px; flex-shrink: 0; }
+  .icon-btn {
+    width: 22px;
+    height: 22px;
+    border-radius: 4px;
+    border: 1px solid var(--border-strong);
+    background: var(--bg-elevated);
+    color: var(--text-secondary);
+    cursor: pointer;
+    font-size: 11px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .icon-btn:hover:not(:disabled) { color: var(--text-primary); border-color: var(--accent-state); }
+  .icon-btn:disabled { opacity: 0.3; cursor: not-allowed; }
+
+  .diag-list { display: flex; flex-direction: column; gap: 6px; }
+  .diag-item {
+    padding: 8px 9px;
+    border-radius: var(--radius-sm);
+    font-size: 11.5px;
+    line-height: 1.4;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .diag-item.error { background: rgba(251, 113, 133, 0.1); border: 1px solid rgba(251, 113, 133, 0.35); color: #fecdd3; }
+  .diag-item.warning { background: rgba(245, 158, 11, 0.08); border: 1px solid rgba(245, 158, 11, 0.3); color: #fde68a; }
+
+  /* ── Floating Simulator Bar ── */
+  .sim-bar {
+    display: none;
+    position: fixed;
+    bottom: 16px;
+    left: 268px;
+    right: 352px;
+    background: rgba(17, 22, 32, 0.96);
+    backdrop-filter: blur(10px);
+    border: 1px solid rgba(34, 211, 238, 0.45);
+    border-radius: var(--radius-lg);
+    padding: 12px 16px;
+    box-shadow: 0 14px 40px rgba(0, 0, 0, 0.65);
+    z-index: 30;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .sim-bar.visible { display: flex; }
+  .sim-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+  .sim-guards, .sim-events { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+  .guard-toggle {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    padding: 3px 8px;
+    border-radius: 999px;
+    border: 1px solid var(--border-strong);
+    background: var(--bg-card);
+    color: var(--text-secondary);
+    cursor: pointer;
+    user-select: none;
+  }
+  .guard-toggle.on { border-color: var(--accent-guard); color: var(--accent-guard); background: rgba(251, 191, 36, 0.14); }
+  .ev-fire-btn {
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    padding: 5px 10px;
+    border-radius: var(--radius-sm);
+    border: 1px solid rgba(34, 211, 238, 0.45);
+    background: rgba(34, 211, 238, 0.1);
+    color: var(--accent-sim);
+    cursor: pointer;
+    font-weight: 600;
+  }
+  .ev-fire-btn:hover { background: rgba(34, 211, 238, 0.22); }
+  .sim-log { font-family: var(--font-mono); font-size: 11px; color: var(--text-secondary); }
+
+  .legend-pill {
+    position: fixed;
+    top: 60px;
+    right: 352px;
+    background: rgba(17, 22, 32, 0.88);
+    backdrop-filter: blur(6px);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    padding: 6px 10px;
+    font-size: 11px;
+    color: var(--text-secondary);
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    z-index: 10;
+  }
+  .legend-item { display: inline-flex; align-items: center; gap: 5px; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
+
+  .toast {
+    position: fixed;
+    top: 58px;
+    left: 50%;
+    transform: translateX(-50%);
+    background: #162336;
+    border: 1px solid var(--accent-state);
+    color: var(--text-primary);
+    padding: 8px 16px;
+    border-radius: var(--radius-sm);
+    font-size: 12px;
+    z-index: 100;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
+    display: none;
+  }
+  .toast.error { border-color: var(--accent-error); background: #2b141d; }
+
+  /* ── Picker Trigger & Modal ── */
+  .picker-trigger {
+    width: 100%;
+    text-align: left;
+    background: var(--bg-input);
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius-sm);
+    padding: 7px 10px;
+    color: var(--text-primary);
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    transition: border-color 0.14s ease, background 0.14s ease;
+    font-family: var(--font-mono);
+    font-size: 12px;
+  }
+  .picker-trigger:hover:not(:disabled) { border-color: var(--accent-state); background: #121826; }
+  .picker-trigger:disabled { opacity: 0.65; cursor: not-allowed; }
+  .picker-trigger .picker-chev { color: var(--text-muted); font-size: 11px; flex-shrink: 0; }
+  .picker-trigger .picker-empty { color: var(--text-muted); font-style: italic; font-family: var(--font-sans); }
+  .picker-desc {
+    font-size: 11px;
+    color: var(--text-muted);
+    line-height: 1.35;
+    padding-left: 2px;
+  }
+
+  .picker-backdrop {
+    display: none;
+    position: fixed;
+    inset: 0;
+    background: rgba(5, 8, 14, 0.72);
+    backdrop-filter: blur(4px);
+    z-index: 90;
+    align-items: flex-start;
+    justify-content: center;
+    padding-top: 72px;
+  }
+  .picker-backdrop.open { display: flex; }
+
+  .picker-modal {
+    width: 560px;
+    max-width: calc(100vw - 32px);
+    max-height: calc(100vh - 120px);
+    background: var(--bg-panel);
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius-lg);
+    box-shadow: 0 24px 64px rgba(0, 0, 0, 0.72);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+  .picker-head {
+    padding: 13px 16px;
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
+  .picker-head-title { font-size: 13.5px; font-weight: 700; color: var(--text-primary); }
+  .picker-search-wrap {
+    padding: 10px 14px;
+    border-bottom: 1px solid var(--border);
+    background: var(--bg-canvas);
+  }
+  .picker-search {
+    width: 100%;
+    background: var(--bg-input);
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius-sm);
+    padding: 8px 11px;
+    color: var(--text-primary);
+    font-family: var(--font-mono);
+    font-size: 12.5px;
+    outline: none;
+  }
+  .picker-search:focus { border-color: var(--accent-state); }
+
+  .picker-body {
+    overflow-y: auto;
+    padding: 8px 10px 12px;
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .picker-group-title {
+    font-size: 10px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    color: var(--text-muted);
+    padding: 4px 8px 2px;
+  }
+  .picker-item {
+    padding: 8px 10px;
+    border-radius: var(--radius-sm);
+    border: 1px solid transparent;
+    cursor: pointer;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    transition: background 0.1s ease, border-color 0.1s ease;
+  }
+  .picker-item:hover { background: var(--bg-card-hover); border-color: var(--border-strong); }
+  .picker-item.active {
+    background: rgba(56, 189, 248, 0.1);
+    border-color: rgba(56, 189, 248, 0.45);
+  }
+  .picker-item-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .picker-item-name {
+    font-family: var(--font-mono);
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--text-primary);
+    display: flex;
+    align-items: center;
+    gap: 7px;
+  }
+  .picker-tag {
+    font-family: var(--font-sans);
+    font-size: 9.5px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    padding: 1px 6px;
+    border-radius: 4px;
+    background: rgba(56, 189, 248, 0.12);
+    color: var(--accent-state);
+  }
+  .picker-tag.custom { background: rgba(244, 114, 182, 0.16); color: var(--accent-custom); }
+  .picker-tag.auto { background: rgba(96, 165, 250, 0.14); color: var(--accent-event); }
+  .picker-tag.wait { background: rgba(245, 158, 11, 0.14); color: var(--accent-wait); }
+  .picker-tag.fleet { background: rgba(167, 139, 250, 0.16); color: var(--accent-portal); }
+  .picker-tag.none { background: rgba(100, 113, 137, 0.18); color: var(--text-secondary); }
+  .picker-item-desc { font-size: 11.5px; color: var(--text-secondary); line-height: 1.4; }
+  .picker-item-ctx { font-family: var(--font-mono); font-size: 10.5px; color: var(--text-muted); }
+
+  .picker-create-bar {
+    padding: 10px 14px;
+    border-top: 1px solid var(--border);
+    background: rgba(244, 114, 182, 0.05);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+</style>
+</head>
+<body>
+
+<div class="toast" id="toast"></div>
+
+<header class="topbar">
+  <div class="brand">
+    <span class="brand-dot"></span>
+    <span>ForkTraders FSM Studio</span>
+    <span class="badge user" id="procModeBadge">Caricamento...</span>
+    <span id="dirtyBadge" class="badge warn" style="display:none;">● Non salvato</span>
+  </div>
+
+  <div class="segmented" role="tablist">
+    <button class="active" id="tabFlow" onclick="setView('flow')">Vista Flusso (DAG)</button>
+    <button id="tabYaml" onclick="setView('yaml')">Codice .py</button>
+  </div>
+
+  <div class="topbar-right">
+    <span class="badge ok" id="diagBadge">✓ Valido</span>
+    <button class="btn" id="simToggleBtn" onclick="toggleSim()">▶ Simula</button>
+    <button class="btn primary" id="cloneBtn" style="display:none;" onclick="cloneCurrentTemplate()">Clona in Utente</button>
+    <button class="btn primary" id="saveBtn" onclick="saveCurrent()">Salva</button>
+  </div>
+</header>
+
+<div class="workspace">
+  <!-- Left Rail -->
+  <aside class="left-rail">
+    <div class="rail-section">
+      <div class="rail-title">
+        <span>Procedure Utente</span>
+        <button class="btn btn-xs" onclick="createNewProcedure()">+ Nuova</button>
+      </div>
+      <div id="userProcList"></div>
+    </div>
+
+    <div class="rail-section">
+      <div class="rail-title"><span>Template (sola lettura)</span></div>
+      <div id="templateProcList"></div>
+    </div>
+
+    <div class="rail-section">
+      <div class="rail-title">
+        <span>Globali (*)</span>
+        <button class="btn btn-xs" id="addGlobalBtn" onclick="addTransition('*')">+ Regola</button>
+      </div>
+      <div id="globalRulesList"></div>
+    </div>
+
+    <div class="rail-section" style="border-bottom:none;">
+      <div class="rail-title">
+        <span>Metodi Custom Python</span>
+        <button class="btn btn-xs" id="addMethodBtn" onclick="promptNewMethod()">+ Metodo</button>
+      </div>
+      <div id="customMethodsList"></div>
+    </div>
+  </aside>
+
+  <!-- Center Canvas -->
+  <main class="canvas-wrap" id="canvasWrap">
+    <div class="legend-pill" id="canvasLegend">
+      <span class="legend-item"><span class="dot" style="background:var(--accent-initial)"></span>Initial</span>
+      <span class="legend-item"><span class="dot" style="background:var(--accent-state)"></span>Built-in</span>
+      <span class="legend-item"><span class="dot" style="background:var(--accent-custom)"></span>Custom</span>
+      <span class="legend-item"><span class="dot" style="background:var(--accent-portal)"></span>Rimando ↪</span>
+    </div>
+
+    <div class="canvas-stage" id="canvasStage">
+      <svg class="edges-layer" id="edgesSvg"></svg>
+      <div class="nodes-layer" id="nodesLayer"></div>
+    </div>
+
+    <div class="yaml-view" id="yamlView">
+      <div style="margin-bottom:10px;color:var(--text-secondary);font-size:12px;">
+        Anteprima del file Python completo (generata in modo AST-safe preservando metodi custom).
+      </div>
+      <div class="yaml-code-box" id="yamlCodeBox"></div>
+    </div>
+  </main>
+
+  <!-- Right Inspector -->
+  <aside class="inspector" id="inspectorPanel"></aside>
+</div>
+
+<!-- Floating Simulator Bar -->
+<div class="sim-bar" id="simBar">
+  <div class="sim-row">
+    <div style="display:flex;align-items:center;gap:10px;">
+      <span style="font-weight:700;color:var(--accent-sim);font-size:12px;">DRY-RUN</span>
+      <span style="font-size:12px;color:var(--text-secondary);">Stato corrente:</span>
+      <span id="simStateBadge" style="font-family:var(--font-mono);font-weight:700;color:var(--text-primary);background:var(--bg-elevated);padding:2px 8px;border-radius:4px;border:1px solid var(--accent-sim);">ready</span>
+      <button class="btn btn-xs" onclick="resetSim()">↺ Reset</button>
+    </div>
+    <div class="sim-log" id="simLog">Spunta le guardie vere e clicca un evento per simulare il routing.</div>
+  </div>
+  <div class="sim-row">
+    <div class="sim-guards" id="simGuards"></div>
+    <div class="sim-events" id="simEvents"></div>
+  </div>
+</div>
+
+<!-- Picker Modal -->
+<div class="picker-backdrop" id="pickerBackdrop" onclick="if (event.target === this) closePicker()">
+  <div class="picker-modal" role="dialog" aria-modal="true">
+    <div class="picker-head">
+      <span class="picker-head-title" id="pickerTitle">Seleziona</span>
+      <button class="btn btn-xs" onclick="closePicker()">Esc ✕</button>
+    </div>
+    <div class="picker-search-wrap">
+      <input class="picker-search" id="pickerSearch" placeholder="Cerca per nome o descrizione, oppure scrivi un nuovo nome..." oninput="renderPickerList()" />
+    </div>
+    <div class="picker-body" id="pickerBody"></div>
+    <div class="picker-create-bar" id="pickerCreateBar" style="display:none;"></div>
+  </div>
+</div>
+
+<!-- Autocomplete datalists populated from /api/catalog -->
+<datalist id="dl-states"></datalist>
+<datalist id="dl-events"></datalist>
+<datalist id="dl-guards"></datalist>
+<datalist id="dl-hooks"></datalist>
+
+<script>
+let catalog = { states: [], guards: [], hooks: [], autowired_events: [], state_events: [], fleet_topics: [] };
+let procList = [];
+let currentDoc = null;
+let previewSource = "";
+let dirty = false;
+let currentView = "flow";
+let selected = { type: "state", id: "ready" };
+let validateTimer = null;
+
+// Simulator state
+let simActive = false;
+let simState = "ready";
+let simGuards = { its_me: true, has_asteroid: true };
+let lastSimFiredTransId = null;
+
+function showToast(msg, isError = false) {
+  const el = document.getElementById("toast");
+  el.textContent = msg;
+  el.className = "toast" + (isError ? " error" : "");
+  el.style.display = "block";
+  clearTimeout(el._t);
+  el._t = setTimeout(() => { el.style.display = "none"; }, 2800);
+}
+
+async function apiFetch(url, opts = {}) {
+  const res = await fetch(url, {
+    headers: { "Content-Type": "application/json" },
+    ...opts,
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+  return data;
+}
+
+function getStateMeta(name) {
+  const found = (catalog.states || []).find(s => s.name === name);
+  if (found) return found;
+  return { name, kind: "custom", description: "Custom state", reads: [], writes: [], emits: [] };
+}
+
+function populateDatalists() {
+  const stateNames = new Set((catalog.states || []).map(s => s.name));
+  if (currentDoc) {
+    stateNames.add(currentDoc.initial);
+    for (const t of currentDoc.transitions || []) {
+      for (const s of t.from || []) if (s !== "*") stateNames.add(s);
+      if (t.to && t.to !== ".") stateNames.add(t.to);
+    }
+  }
+  document.getElementById("dl-states").innerHTML = [...stateNames].sort().map(s => `<option value="${s}">`).join("");
+
+  const evNames = new Set([
+    ...(catalog.state_events || []),
+    ...(catalog.autowired_events || []).map(e => e.name),
+    ...(catalog.fleet_topics || []),
+  ]);
+  document.getElementById("dl-events").innerHTML = [...evNames].sort().map(s => `<option value="${s}">`).join("");
+
+  const guardNames = new Set([
+    ...(catalog.guards || []).map(g => g.name),
+    ...Object.keys((currentDoc && currentDoc.custom_methods) || {}),
+  ]);
+  document.getElementById("dl-guards").innerHTML = [...guardNames].sort().map(s => `<option value="${s}">`).join("");
+
+  const hookNames = new Set([
+    ...(catalog.hooks || []).map(h => h.name),
+    ...Object.keys((currentDoc && currentDoc.custom_methods) || {}),
+  ]);
+  document.getElementById("dl-hooks").innerHTML = [...hookNames].sort().map(s => `<option value="${s}">`).join("");
+}
+
+async function init() {
+  try {
+    catalog = await apiFetch("/api/catalog");
+    const listResp = await apiFetch("/api/procedures");
+    procList = listResp.procedures || [];
+    const requested = new URLSearchParams(window.location.search).get("proc");
+    if (requested && requested.includes("/")) {
+      const [srcKind, fname] = requested.split("/", 2);
+      const match = procList.find(p => p.source_kind === srcKind && p.filename === fname);
+      if (match) {
+        await loadProcedure(match.source_kind, match.filename);
+        return;
+      }
+    }
+    if (procList.length > 0) {
+      await loadProcedure(procList[0].source_kind, procList[0].filename);
+    } else {
+      renderLeftRail();
+    }
+  } catch (err) {
+    showToast("Errore inizializzazione: " + err.message, true);
+  }
+}
+
+async function refreshList() {
+  catalog = await apiFetch("/api/catalog");
+  const listResp = await apiFetch("/api/procedures");
+  procList = listResp.procedures || [];
+  renderLeftRail();
+}
+
+async function loadProcedure(sourceKind, filename) {
+  if (dirty && !confirm("Ci sono modifiche non salvate. Vuoi scartarle?")) return;
+  try {
+    currentDoc = await apiFetch(`/api/procedures/${sourceKind}/${filename}`);
+    previewSource = currentDoc.raw_source || "";
+    dirty = false;
+    selected = { type: "state", id: currentDoc.initial || "ready" };
+    simState = currentDoc.initial || "ready";
+    lastSimFiredTransId = null;
+    populateDatalists();
+    renderAll();
+  } catch (err) {
+    showToast("Errore apertura: " + err.message, true);
+  }
+}
+
+function markDirty() {
+  if (!currentDoc || currentDoc.readonly) return;
+  dirty = true;
+  populateDatalists();
+  renderAll();
+  clearTimeout(validateTimer);
+  validateTimer = setTimeout(runLiveValidate, 220);
+}
+
+async function runLiveValidate() {
+  if (!currentDoc) return;
+  try {
+    const resp = await apiFetch("/api/validate", {
+      method: "POST",
+      body: JSON.stringify(currentDoc),
+    });
+    currentDoc.diagnostics = resp.diagnostics || [];
+    if (resp.preview_source) previewSource = resp.preview_source;
+    renderHeaderBadges();
+    renderYaml();
+    if (selected.type === "state" || selected.type === "method") {
+      renderInspectorDiagnosticsOnly();
+    }
+  } catch (err) {
+    // ignore transient errors
+  }
+}
+
+async function saveCurrent() {
+  if (!currentDoc || currentDoc.readonly) return;
+  try {
+    const saved = await apiFetch(`/api/procedures/user/${currentDoc.filename}`, {
+      method: "PUT",
+      body: JSON.stringify(currentDoc),
+    });
+    currentDoc = saved;
+    previewSource = saved.raw_source || "";
+    dirty = false;
+    await refreshList();
+    renderAll();
+    showToast(`Salvato ${saved.filename}`);
+  } catch (err) {
+    showToast("Errore salvataggio: " + err.message, true);
+  }
+}
+
+async function createNewProcedure() {
+  const name = prompt("Nome della nuova procedura (es. my_shuttle):");
+  if (!name) return;
+  try {
+    const created = await apiFetch("/api/procedures/user", {
+      method: "POST",
+      body: JSON.stringify({ name: name.trim() }),
+    });
+    await refreshList();
+    dirty = false;
+    await loadProcedure("user", created.filename);
+    showToast(`Creata ${created.filename}`);
+  } catch (err) {
+    showToast(err.message, true);
+  }
+}
+
+async function cloneCurrentTemplate() {
+  if (!currentDoc) return;
+  const suggested = currentDoc.name + "_custom";
+  const name = prompt("Nome della nuova procedura utente:", suggested);
+  if (!name) return;
+  try {
+    const created = await apiFetch("/api/procedures/user", {
+      method: "POST",
+      body: JSON.stringify({
+        name: name.trim(),
+        clone_from: { source_kind: currentDoc.source_kind, filename: currentDoc.filename },
+      }),
+    });
+    await refreshList();
+    dirty = false;
+    await loadProcedure("user", created.filename);
+    showToast(`Clonata in ${created.filename}`);
+  } catch (err) {
+    showToast(err.message, true);
+  }
+}
+
+async function deleteCurrentUserProc() {
+  if (!currentDoc || currentDoc.readonly) return;
+  if (!confirm(`Eliminare definitivamente ${currentDoc.filename}?`)) return;
+  try {
+    await apiFetch(`/api/procedures/user/${currentDoc.filename}`, { method: "DELETE" });
+    dirty = false;
+    await refreshList();
+    if (procList.length > 0) {
+      await loadProcedure(procList[0].source_kind, procList[0].filename);
+    } else {
+      currentDoc = null;
+      renderAll();
+    }
+    showToast("Procedura eliminata");
+  } catch (err) {
+    showToast(err.message, true);
+  }
+}
+
+/* ── DAG Layout Engine (Breaks cycles with ↪ portal nodes) ── */
+function buildDagModel(doc) {
+  const transitions = doc.transitions || [];
+  const stateOrder = [];
+  const stateDepth = {};
+  const initState = doc.initial || "ready";
+  const queue = [[initState, 0]];
+  stateDepth[initState] = 0;
+
+  while (queue.length > 0) {
+    const [st, depth] = queue.shift();
+    if (!stateOrder.includes(st)) stateOrder.push(st);
+    const outgoing = transitions.filter(t => !(t.from || []).includes("*") && (t.from || []).includes(st));
+    for (const t of outgoing) {
+      if (!t.to || t.to === "." || t.to === st) continue;
+      if (stateDepth[t.to] === undefined) {
+        stateDepth[t.to] = depth + 1;
+        queue.push([t.to, depth + 1]);
+      }
+    }
+  }
+  for (const t of transitions) {
+    for (const s of t.from || []) {
+      if (s !== "*" && stateDepth[s] === undefined) {
+        stateDepth[s] = Math.max(0, ...Object.values(stateDepth)) + 1;
+        stateOrder.push(s);
+      }
+    }
+    if (t.to && t.to !== "." && stateDepth[t.to] === undefined) {
+      stateDepth[t.to] = Math.max(0, ...Object.values(stateDepth)) + 1;
+      stateOrder.push(t.to);
+    }
+  }
+
+  const columns = {};
+  for (const st of stateOrder) {
+    const d = stateDepth[st];
+    if (!columns[d]) columns[d] = [];
+    columns[d].push(st);
+  }
+
+  const COL_X = 356;
+  const cardDataMap = {};
+  for (const st of stateOrder) {
+    const allOut = transitions.filter(t => !(t.from || []).includes("*") && (t.from || []).includes(st));
+    const flowRows = allOut.filter(t => t.to !== ".");
+    const inplaceRows = allOut.filter(t => t.to === ".");
+    const evCounts = {};
+    const rows = flowRows.map(t => {
+      evCounts[t.event] = (evCounts[t.event] || 0) + 1;
+      const isSelf = t.to === st;
+      const targetDepth = stateDepth[t.to];
+      const isPortal = !isSelf && (targetDepth <= stateDepth[st] || (targetDepth - stateDepth[st] > 1));
+      return { trans: t, prio: evCounts[t.event], isSelf, isPortal };
+    });
+    const height = 68 + Math.max(1, rows.length) * 32 + (inplaceRows.length ? (16 + inplaceRows.length * 28) : 0);
+    cardDataMap[st] = { st, rows, inplaceRows, height, depth: stateDepth[st] };
+  }
+
+  const cardPos = {};
+  const colKeys = Object.keys(columns).map(Number).sort((a, b) => a - b);
+  for (const d of colKeys) {
+    let y = 32;
+    for (const st of columns[d]) {
+      cardPos[st] = { x: 24 + d * COL_X, y };
+      y += cardDataMap[st].height + 36;
+    }
+  }
+
+  const portals = [];
+  const stateCards = [];
+  const edges = [];
+  let portalIdx = 0;
+  const portalYUsedByCol = {};
+
+  for (const st of stateOrder) {
+    const cd = cardDataMap[st];
+    const base = cardPos[st];
+    cd.rows.forEach((row, idx) => {
+      const portY = base.y + 68 + idx * 32 + 14;
+      if (row.isSelf) {
+        edges.push({ id: `e_${st}_${row.trans.id}`, trans: row.trans, fromState: st, rowIdx: idx, isSelf: true, isPortal: false, toState: st });
+      } else if (row.isPortal) {
+        const pid = `portal_${portalIdx++}`;
+        const col = cd.depth + 1;
+        const px = 24 + col * COL_X;
+        let py = portY - 16;
+        const occupied = [];
+        for (const otherSt of (columns[col] || [])) {
+          const op = cardPos[otherSt];
+          occupied.push([op.y - 10, op.y + cardDataMap[otherSt].height + 10]);
+        }
+        for (const usedY of (portalYUsedByCol[col] || [])) {
+          occupied.push([usedY - 6, usedY + 38]);
+        }
+        let safety = 0;
+        while (occupied.some(([a, b]) => py + 32 > a && py < b) && safety++ < 80) {
+          py += 40;
+        }
+        if (!portalYUsedByCol[col]) portalYUsedByCol[col] = [];
+        portalYUsedByCol[col].push(py);
+        portals.push({ id: pid, target: row.trans.to, x: px, y: py, fromState: st, transId: row.trans.id });
+        edges.push({ id: `e_${st}_${row.trans.id}`, trans: row.trans, fromState: st, rowIdx: idx, isSelf: false, isPortal: true, portalId: pid, toState: row.trans.to });
+      } else {
+        edges.push({ id: `e_${st}_${row.trans.id}`, trans: row.trans, fromState: st, rowIdx: idx, isSelf: false, isPortal: false, toState: row.trans.to });
+      }
+    });
+    stateCards.push({ ...cd, x: base.x, y: base.y });
+  }
+  return { stateCards, portals, edges };
+}
+
+function renderHeaderBadges() {
+  if (!currentDoc) return;
+  const modeBadge = document.getElementById("procModeBadge");
+  if (currentDoc.readonly) {
+    modeBadge.className = "badge readonly";
+    modeBadge.textContent = `Template · ${currentDoc.filename}`;
+  } else {
+    modeBadge.className = "badge user";
+    modeBadge.textContent = `Utente · ${currentDoc.filename}`;
+  }
+  document.getElementById("dirtyBadge").style.display = dirty ? "inline-flex" : "none";
+  document.getElementById("cloneBtn").style.display = currentDoc.readonly ? "inline-flex" : "none";
+  document.getElementById("saveBtn").style.display = currentDoc.readonly ? "none" : "inline-flex";
+  document.getElementById("saveBtn").disabled = !dirty;
+  document.getElementById("addGlobalBtn").disabled = currentDoc.readonly;
+  document.getElementById("addMethodBtn").disabled = currentDoc.readonly;
+
+  const diags = currentDoc.diagnostics || [];
+  const errs = diags.filter(d => d.level === "error").length;
+  const warns = diags.filter(d => d.level === "warning").length;
+  const diagBadge = document.getElementById("diagBadge");
+  if (errs > 0) {
+    diagBadge.className = "badge err";
+    diagBadge.textContent = `✗ ${errs} errori · ${warns} avvisi`;
+  } else if (warns > 0) {
+    diagBadge.className = "badge warn";
+    diagBadge.textContent = `⚠ ${warns} avvisi`;
+  } else {
+    diagBadge.className = "badge ok";
+    diagBadge.textContent = `✓ Valido · 0 cicli grafici`;
+  }
+}
+
+function renderLeftRail() {
+  const renderItems = (items) => items.map(p => {
+    const active = currentDoc && currentDoc.source_kind === p.source_kind && currentDoc.filename === p.filename;
+    return `
+      <div class="proc-item ${active ? "active" : ""}" onclick="loadProcedure('${p.source_kind}', '${p.filename}')">
+        <div style="min-width:0;">
+          <div style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${p.class_name}</div>
+          <div class="proc-sub">${p.filename}</div>
+        </div>
+        <span style="font-size:10px;color:${p.has_errors ? "var(--accent-error)" : "var(--text-muted)"}">${p.transition_count}t</span>
+      </div>
+    `;
+  }).join("");
+
+  const userProcs = procList.filter(p => p.source_kind === "user");
+  const tplProcs = procList.filter(p => p.source_kind === "template");
+  document.getElementById("userProcList").innerHTML = userProcs.length
+    ? renderItems(userProcs)
+    : `<div style="font-size:11.5px;color:var(--text-muted);">Nessuna procedura utente.</div>`;
+  document.getElementById("templateProcList").innerHTML = renderItems(tplProcs);
+
+  if (!currentDoc) {
+    document.getElementById("globalRulesList").innerHTML = "";
+    document.getElementById("customMethodsList").innerHTML = "";
+    return;
+  }
+
+  const globals = (currentDoc.transitions || []).filter(t => (t.from || []).includes("*"));
+  document.getElementById("globalRulesList").innerHTML = globals.length
+    ? globals.map(t => `
+        <div class="global-rule-card ${selected.type === "trans" && selected.id === t.id ? "selected" : ""}"
+             onclick="selectTransition('${t.id}')">
+          <div class="global-rule-top">
+            <span class="tok-ev">${t.event}</span>
+            ${t.ui && t.ui.key ? `<kbd>${t.ui.key}</kbd>` : ""}
+          </div>
+          <div class="global-rule-arrow">* → <strong style="color:var(--accent-wait)">${t.to}</strong></div>
+        </div>
+      `).join("")
+    : `<div style="font-size:11.5px;color:var(--text-muted);">Nessuna transizione globale.</div>`;
+
+  const methods = Object.values(currentDoc.custom_methods || {});
+  document.getElementById("customMethodsList").innerHTML = methods.length
+    ? methods.map(m => `
+        <div class="custom-method-item ${selected.type === "method" && selected.id === m.name ? "selected" : ""}"
+             onclick="selectMethod('${m.name}')">
+          <span>${m.is_async ? "async " : ""}${m.name}()</span>
+          <span style="font-size:10px;opacity:0.75;">py</span>
+        </div>
+      `).join("")
+    : `<div style="font-size:11.5px;color:var(--text-muted);">100% built-in (0 metodi custom).</div>`;
+}
+
+function renderCanvas() {
+  const nodesLayer = document.getElementById("nodesLayer");
+  const edgesSvg = document.getElementById("edgesSvg");
+  nodesLayer.innerHTML = "";
+  edgesSvg.innerHTML = `
+    <defs>
+      <marker id="arrow-normal" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+        <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#4b5c7d" />
+      </marker>
+      <marker id="arrow-portal" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+        <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#8b74cc" />
+      </marker>
+      <marker id="arrow-hi" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+        <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#38bdf8" />
+      </marker>
+      <marker id="arrow-sim" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+        <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#22d3ee" />
+      </marker>
+    </defs>
+  `;
+  if (!currentDoc || currentDoc.parse_error) return;
+
+  const model = buildDagModel(currentDoc);
+  const builtinStateSet = new Set((catalog.states || []).map(s => s.name));
+  const customMethods = currentDoc.custom_methods || {};
+
+  for (const card of model.stateCards) {
+    const meta = getStateMeta(card.st);
+    const isInitial = card.st === currentDoc.initial;
+    const isCustom = !builtinStateSet.has(card.st) || Boolean(customMethods[card.st]);
+    const kindCls = isInitial ? "kind-initial" : (isCustom ? "kind-custom" : (meta.kind === "wait" ? "kind-wait" : "kind-work"));
+    const tagText = isInitial ? "INITIAL" : (isCustom ? "CUSTOM" : (meta.kind === "wait" ? "WAIT" : "BUILT-IN"));
+
+    const ctxBits = [];
+    if (meta.reads && meta.reads.length) ctxBits.push("reads: " + meta.reads.join(", "));
+    if (meta.emits && meta.emits.length) ctxBits.push("emits: " + meta.emits.join(", "));
+    const ctxText = ctxBits.join(" · ") || meta.description || "state";
+
+    const el = document.createElement("div");
+    el.className = `state-card ${kindCls} ${selected.type === "state" && selected.id === card.st ? "selected" : ""} ${simActive && simState === card.st ? "sim-current" : ""}`;
+    el.id = `card_${card.st}`;
+    el.style.left = `${card.x}px`;
+    el.style.top = `${card.y}px`;
+
+    const rowsHtml = card.rows.map((r, idx) => {
+      const t = r.trans;
+      const isSel = selected.type === "trans" && selected.id === t.id;
+      const isSimHit = simActive && lastSimFiredTransId === t.id;
+      return `
+        <div class="port-row ${isSel ? "selected" : ""} ${r.isPortal ? "to-portal" : ""} ${r.isSelf ? "self-loop" : ""} ${isSimHit ? "sim-match" : ""}"
+             id="port_${card.st}_${idx}"
+             onclick="event.stopPropagation(); selectTransition('${t.id}')"
+             onmouseenter="highlightEdge('e_${card.st}_${t.id}', true)"
+             onmouseleave="highlightEdge('e_${card.st}_${t.id}', false)">
+          <span class="prio-num">${r.prio}.</span>
+          <div class="port-content">
+            ${t.ui && t.ui.key ? `<kbd>${t.ui.key}</kbd>` : ""}
+            <span class="tok-ev">${t.event}</span>
+            ${t.pre ? `<span class="tok-pre">/${t.pre}</span>` : ""}
+            ${t.guard ? `<span class="tok-guard">[${t.guard}]</span>` : `<span class="tok-fallback">else</span>`}
+            ${t.post ? `<span class="tok-post">:${t.post}</span>` : ""}
+          </div>
+          <span class="out-dot"></span>
+        </div>
+      `;
+    }).join("");
+
+    const inplaceHtml = card.inplaceRows.length ? `
+      <div class="card-footer-inplace">
+        ${card.inplaceRows.map(t => `
+          <div class="inplace-chip" onclick="event.stopPropagation(); selectTransition('${t.id}')">
+            <span>${t.ui && t.ui.key ? `<kbd style="margin-right:4px;">${t.ui.key}</kbd>` : ""}${t.event}${t.post ? ` :${t.post}` : ""}</span>
+            <span class="inplace-badge">IN-PLACE</span>
+          </div>
+        `).join("")}
+      </div>
+    ` : "";
+
+    el.innerHTML = `
+      <div class="card-header" onclick="selectState('${card.st}')">
+        <span class="card-in-port"></span>
+        <span class="card-name">${card.st}</span>
+        <span class="card-tag">${tagText}</span>
+      </div>
+      <div class="card-ctx-bar" title="${ctxText}">${ctxText}</div>
+      <div class="card-ports">${rowsHtml || `<div style="padding:10px 12px;font-size:11px;color:var(--text-muted);font-style:italic;">Nessuna uscita di flusso</div>`}</div>
+      ${inplaceHtml}
+    `;
+    nodesLayer.appendChild(el);
+  }
+
+  for (const p of model.portals) {
+    const pel = document.createElement("div");
+    pel.className = "portal-node";
+    pel.id = p.id;
+    pel.style.left = `${p.x}px`;
+    pel.style.top = `${p.y}px`;
+    pel.title = `Rimando allo stato '${p.target}'`;
+    pel.innerHTML = `
+      <span class="portal-in-port"></span>
+      <span class="portal-icon">↪</span>
+      <span class="portal-label">${p.target}</span>
+    `;
+    pel.onmouseenter = () => pulseStateCard(p.target, true);
+    pel.onmouseleave = () => pulseStateCard(p.target, false);
+    pel.onclick = () => { pulseStateCard(p.target, false); selectState(p.target); };
+    nodesLayer.appendChild(pel);
+  }
+
+  requestAnimationFrame(() => drawEdges(model));
+}
+
+function drawEdges(model) {
+  const edgesSvg = document.getElementById("edgesSvg");
+  const stage = document.getElementById("canvasStage");
+  const stageRect = stage.getBoundingClientRect();
+
+  let maxX = 1120, maxY = 720;
+  for (const c of model.stateCards) {
+    maxX = Math.max(maxX, c.x + 360);
+    maxY = Math.max(maxY, c.y + c.height + 120);
+  }
+  for (const p of model.portals) {
+    maxX = Math.max(maxX, p.x + 220);
+    maxY = Math.max(maxY, p.y + 120);
+  }
+  stage.style.minWidth = `${maxX}px`;
+  stage.style.minHeight = `${maxY}px`;
+
+  for (const e of model.edges) {
+    const portEl = document.getElementById(`port_${e.fromState}_${e.rowIdx}`);
+    if (!portEl) continue;
+    const pRect = portEl.getBoundingClientRect();
+    const x1 = pRect.right - stageRect.left;
+    const y1 = pRect.top + pRect.height / 2 - stageRect.top;
+
+    let d = "";
+    const isSel = selected.type === "trans" && selected.id === e.trans.id;
+    const isSim = simActive && lastSimFiredTransId === e.trans.id;
+
+    if (e.isSelf) {
+      const cardEl = document.getElementById(`card_${e.fromState}`);
+      const cRect = cardEl.getBoundingClientRect();
+      const rightX = x1 + 30;
+      const bottomY = cRect.bottom - stageRect.top + 16;
+      const reEnterX = cRect.left + cRect.width * 0.62 - stageRect.left;
+      const reEnterY = cRect.bottom - stageRect.top;
+      d = `M ${x1} ${y1} C ${rightX} ${y1}, ${rightX} ${bottomY}, ${reEnterX} ${bottomY} L ${reEnterX} ${reEnterY + 2}`;
+    } else if (e.isPortal) {
+      const targetEl = document.getElementById(e.portalId);
+      if (!targetEl) continue;
+      const tRect = targetEl.getBoundingClientRect();
+      const x2 = tRect.left - stageRect.left - 2;
+      const y2 = tRect.top + tRect.height / 2 - stageRect.top;
+      const dx = Math.max(40, (x2 - x1) * 0.5);
+      d = `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`;
+    } else {
+      const targetEl = document.getElementById(`card_${e.toState}`);
+      if (!targetEl) continue;
+      const tRect = targetEl.getBoundingClientRect();
+      const x2 = tRect.left - stageRect.left - 2;
+      const y2 = tRect.top + 20 - stageRect.top;
+      const dx = Math.max(45, (x2 - x1) * 0.5);
+      d = `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`;
+    }
+
+    const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    path.setAttribute("id", e.id);
+    path.setAttribute("d", d);
+    path.setAttribute("class", `edge-path ${e.isPortal ? "to-portal" : ""} ${isSel ? "highlighted" : ""} ${isSim ? "sim-fired" : ""}`);
+    const marker = isSim ? "url(#arrow-sim)" : (isSel ? "url(#arrow-hi)" : (e.isPortal ? "url(#arrow-portal)" : "url(#arrow-normal)"));
+    path.setAttribute("marker-end", marker);
+    edgesSvg.appendChild(path);
+  }
+}
+
+function pulseStateCard(st, on) {
+  const el = document.getElementById(`card_${st}`);
+  if (el) el.classList.toggle("portal-target-pulse", on);
+}
+
+function highlightEdge(edgeId, on) {
+  const path = document.getElementById(edgeId);
+  if (!path) return;
+  if (on) path.classList.add("highlighted");
+  else if (!(selected.type === "trans" && edgeId.endsWith("_" + selected.id))) path.classList.remove("highlighted");
+}
+
+function renderYaml() {
+  document.getElementById("yamlCodeBox").textContent = previewSource || (currentDoc ? currentDoc.raw_source : "");
+}
+
+function diagnosticsHtml() {
+  const diags = (currentDoc && currentDoc.diagnostics) || [];
+  if (!diags.length) return "";
+  return `
+    <div class="field-group" id="diagContainer">
+      <div class="field-label">Diagnostica (${diags.length})</div>
+      <div class="diag-list">
+        ${diags.map(d => `
+          <div class="diag-item ${d.level}">
+            <span>${d.level === "error" ? "✗" : "⚠"} ${d.message}</span>
+            ${d.missing_method && !currentDoc.readonly ? `
+              <div>
+                <button class="btn btn-xs" onclick="createStubMethod('${d.missing_method.name}', '${d.missing_method.role}')">
+                  + Crea stub ${d.missing_method.name}()
+                </button>
+              </div>
+            ` : ""}
+          </div>
+        `).join("")}
+      </div>
+    </div>
+  `;
+}
+
+function renderInspectorDiagnosticsOnly() {
+  const el = document.getElementById("diagContainer");
+  if (el) {
+    const tmp = document.createElement("div");
+    tmp.innerHTML = diagnosticsHtml();
+    el.replaceWith(tmp.firstElementChild || document.createElement("div"));
+  }
+}
+
+function renderInspector() {
+  const panel = document.getElementById("inspectorPanel");
+  if (!currentDoc) {
+    panel.innerHTML = `<div class="inspector-body" style="color:var(--text-muted)">Seleziona o crea una procedura.</div>`;
+    return;
+  }
+  const ro = currentDoc.readonly;
+  const dis = ro ? "disabled" : "";
+
+  if (selected.type === "state") {
+    const st = selected.id;
+    const meta = getStateMeta(st);
+    const outgoing = (currentDoc.transitions || []).filter(t => !(t.from || []).includes("*") && (t.from || []).includes(st));
+    const hasCustomHandler = Boolean((currentDoc.custom_methods || {})[st]);
+
+    panel.innerHTML = `
+      <div class="inspector-header">
+        <div>
+          <div class="inspector-title">${st}</div>
+          <div class="inspector-subtitle">${st === currentDoc.initial ? "Stato iniziale" : "Stato"} · ${hasCustomHandler ? "Custom Python" : meta.kind}</div>
+        </div>
+        ${!ro ? `<button class="btn btn-xs primary" onclick="addTransition('${st}')">+ Transizione</button>` : ""}
+      </div>
+      <div class="inspector-body">
+        <div class="field-group">
+          <div class="field-label">Descrizione & ctx</div>
+          <div style="font-size:12px;color:var(--text-secondary);line-height:1.45;">${meta.description || "Stato personalizzato."}</div>
+        </div>
+
+        <div class="field-row">
+          <button class="btn btn-xs" ${dis || st === currentDoc.initial ? "disabled" : ""} onclick="setInitialState('${st}')">
+            Imposta come Initial
+          </button>
+          <button class="btn btn-xs" ${dis} onclick="${hasCustomHandler ? `selectMethod('${st}')` : `createStubMethod('${st}', 'state')`}">
+            ${hasCustomHandler ? "Modifica Python" : "+ Handler Python"}
+          </button>
+        </div>
+
+        <div class="field-group">
+          <div class="field-label">Transizioni in uscita (priorità)</div>
+          <div class="prio-list">
+            ${outgoing.length ? outgoing.map((t, idx) => `
+              <div class="prio-item">
+                <div class="prio-item-main" style="cursor:pointer" onclick="selectTransition('${t.id}')">
+                  <div class="prio-item-line">
+                    <span style="color:var(--accent-event)">${t.event}</span>${t.guard ? `<span style="color:var(--accent-guard)">[${t.guard}]</span>` : ""}${t.post ? `<span style="color:var(--accent-post)">:${t.post}</span>` : ""}
+                  </div>
+                  <div class="prio-item-dest">→ ${t.to === "." ? "in-place (.)" : t.to}</div>
+                </div>
+                <div class="prio-btns">
+                  <button class="icon-btn" ${ro || idx === 0 ? "disabled" : ""} onclick="moveTransition('${st}', '${t.id}', -1)">↑</button>
+                  <button class="icon-btn" ${ro || idx === outgoing.length - 1 ? "disabled" : ""} onclick="moveTransition('${st}', '${t.id}', 1)">↓</button>
+                </div>
+              </div>
+            `).join("") : `<div style="font-size:12px;color:var(--text-muted)">Nessuna uscita.</div>`}
+          </div>
+        </div>
+
+        ${diagnosticsHtml()}
+
+        ${!ro ? `
+          <div style="margin-top:8px;padding-top:12px;border-top:1px solid var(--border);display:flex;justify-content:flex-end;">
+            <button class="btn btn-xs danger" onclick="deleteCurrentUserProc()">Elimina procedura</button>
+          </div>
+        ` : ""}
+      </div>
+    `;
+  } else if (selected.type === "trans") {
+    const t = (currentDoc.transitions || []).find(x => x.id === selected.id);
+    if (!t) { selectState(currentDoc.initial); return; }
+
+    const evDesc = describeFieldValue("event", t.event);
+    const guardDesc = describeFieldValue("guard", t.guard);
+    const preDesc = describeFieldValue("pre", t.pre);
+    const postDesc = describeFieldValue("post", t.post);
+    const toDesc = describeFieldValue("to", t.to);
+
+    panel.innerHTML = `
+      <div class="inspector-header">
+        <div>
+          <div class="inspector-title">${t.event || "(evento)"}</div>
+          <div class="inspector-subtitle">${(t.from || []).join(", ")} → ${t.to}</div>
+        </div>
+        ${!ro ? `<button class="btn btn-xs danger" onclick="deleteTransition('${t.id}')">Elimina</button>` : ""}
+      </div>
+      <div class="inspector-body">
+        <div class="field-group">
+          <label class="field-label">Stati sorgente (virgola o *)</label>
+          <input class="field-input" ${dis} value="${(t.from || []).join(", ")}" onchange="updateTransField('${t.id}', 'from', this.value)" />
+        </div>
+
+        <div class="field-group">
+          <label class="field-label">Evento trigger</label>
+          <button type="button" class="picker-trigger" ${dis} onclick="openPicker('${t.id}', 'event')">
+            <span style="color:var(--accent-event)">${t.event || `<span class="picker-empty">Scegli evento...</span>`}</span>
+            <span class="picker-chev">▾</span>
+          </button>
+          ${evDesc ? `<div class="picker-desc">${evDesc}</div>` : ""}
+        </div>
+
+        <div class="field-group">
+          <label class="field-label">
+            <span>Guardia [guard]</span>
+            ${t.guard && !ro ? `<a href="#" style="color:var(--accent-custom);text-decoration:none;" onclick="event.preventDefault(); openOrCreateMethod('${t.guard}', 'guard')">Python ↗</a>` : ""}
+          </label>
+          <button type="button" class="picker-trigger" ${dis} onclick="openPicker('${t.id}', 'guard')">
+            <span>${t.guard ? `<span style="color:var(--accent-guard)">[${t.guard}]</span>` : `<span class="picker-empty">Nessuna (fallback else)</span>`}</span>
+            <span class="picker-chev">▾</span>
+          </button>
+          ${guardDesc ? `<div class="picker-desc">${guardDesc}</div>` : ""}
+        </div>
+
+        <div class="field-row">
+          <div class="field-group">
+            <label class="field-label">
+              <span>Hook /pre</span>
+              ${t.pre && !ro ? `<a href="#" style="color:var(--accent-custom);text-decoration:none;" onclick="event.preventDefault(); openOrCreateMethod('${t.pre}', 'hook')">Py ↗</a>` : ""}
+            </label>
+            <button type="button" class="picker-trigger" ${dis} onclick="openPicker('${t.id}', 'pre')">
+              <span>${t.pre ? `<span style="color:#93c5fd">/${t.pre}</span>` : `<span class="picker-empty">Nessuno</span>`}</span>
+              <span class="picker-chev">▾</span>
+            </button>
+            ${preDesc ? `<div class="picker-desc">${preDesc}</div>` : ""}
+          </div>
+          <div class="field-group">
+            <label class="field-label">
+              <span>Hook :post</span>
+              ${t.post && !ro ? `<a href="#" style="color:var(--accent-custom);text-decoration:none;" onclick="event.preventDefault(); openOrCreateMethod('${t.post}', 'hook')">Py ↗</a>` : ""}
+            </label>
+            <button type="button" class="picker-trigger" ${dis} onclick="openPicker('${t.id}', 'post')">
+              <span>${t.post ? `<span style="color:var(--accent-post)">:${t.post}</span>` : `<span class="picker-empty">Nessuno</span>`}</span>
+              <span class="picker-chev">▾</span>
+            </button>
+            ${postDesc ? `<div class="picker-desc">${postDesc}</div>` : ""}
+          </div>
+        </div>
+
+        <div class="field-group">
+          <label class="field-label">Stato destinazione</label>
+          <button type="button" class="picker-trigger" ${dis} onclick="openPicker('${t.id}', 'to')">
+            <span style="color:var(--accent-initial)">${t.to === "." ? ". (in-place)" : (t.to || ".")}</span>
+            <span class="picker-chev">▾</span>
+          </button>
+          ${toDesc ? `<div class="picker-desc">${toDesc}</div>` : ""}
+        </div>
+
+        <div class="field-row">
+          <div class="field-group">
+            <label class="field-label">UI Key ([5] AUTO)</label>
+            <input class="field-input" maxlength="2" placeholder="es. s" ${dis} value="${(t.ui && t.ui.key) || ""}" onchange="updateTransUi('${t.id}', 'key', this.value)" />
+          </div>
+          <div class="field-group">
+            <label class="field-label">UI Label</label>
+            <input class="field-input" placeholder="es. Sell Now" ${dis} value="${(t.ui && t.ui.label) || ""}" onchange="updateTransUi('${t.id}', 'label', this.value)" />
+          </div>
+        </div>
+        ${diagnosticsHtml()}
+      </div>
+    `;
+  } else if (selected.type === "method") {
+    const m = (currentDoc.custom_methods || {})[selected.id];
+    if (!m) { selectState(currentDoc.initial); return; }
+
+    panel.innerHTML = `
+      <div class="inspector-header">
+        <div>
+          <div class="inspector-title">${m.name}()</div>
+          <div class="inspector-subtitle">Metodo Python custom nella classe ${currentDoc.class_name}</div>
+        </div>
+        ${!ro ? `<button class="btn btn-xs danger" onclick="deleteMethod('${m.name}')">Elimina</button>` : ""}
+      </div>
+      <div class="inspector-body">
+        <div class="field-group">
+          <label class="field-label">Codice Python (validato con ast.parse)</label>
+          <textarea class="code-textarea" ${dis} spellcheck="false" oninput="updateMethodSource('${m.name}', this.value)">${m.source.replace(/</g, "&lt;")}</textarea>
+        </div>
+        ${diagnosticsHtml()}
+      </div>
+    `;
+  }
+}
+
+/* ── Editing mutations ── */
+function setInitialState(st) {
+  if (!currentDoc || currentDoc.readonly) return;
+  currentDoc.initial = st;
+  markDirty();
+}
+
+function addTransition(fromState) {
+  if (!currentDoc || currentDoc.readonly) return;
+  const id = "t" + (Date.now() % 100000);
+  currentDoc.transitions.push({
+    id,
+    from: [fromState],
+    event: fromState === "*" ? "custom_event" : "done",
+    pre: null,
+    guard: null,
+    post: null,
+    to: fromState === "*" ? "paused" : currentDoc.initial,
+    ui: null,
+  });
+  selected = { type: "trans", id };
+  markDirty();
+}
+
+function deleteTransition(id) {
+  if (!currentDoc || currentDoc.readonly) return;
+  currentDoc.transitions = currentDoc.transitions.filter(t => t.id !== id);
+  selected = { type: "state", id: currentDoc.initial };
+  markDirty();
+}
+
+function updateTransField(id, field, value) {
+  if (!currentDoc || currentDoc.readonly) return;
+  const t = currentDoc.transitions.find(x => x.id === id);
+  if (!t) return;
+  const v = value.trim();
+  if (field === "from") {
+    t.from = v.split(",").map(s => s.trim()).filter(Boolean);
+    if (!t.from.length) t.from = ["*"];
+  } else if (field === "to") {
+    t.to = v || ".";
+  } else if (field === "event") {
+    t.event = v;
+  } else {
+    t[field] = v || null;
+  }
+  markDirty();
+}
+
+function updateTransUi(id, key, value) {
+  if (!currentDoc || currentDoc.readonly) return;
+  const t = currentDoc.transitions.find(x => x.id === id);
+  if (!t) return;
+  const ui = t.ui ? { ...t.ui } : { key: "", label: "" };
+  ui[key] = value.trim();
+  t.ui = (ui.key || ui.label) ? ui : null;
+  markDirty();
+}
+
+function moveTransition(st, transId, delta) {
+  if (!currentDoc || currentDoc.readonly) return;
+  const matching = currentDoc.transitions
+    .map((t, i) => (!(t.from || []).includes("*") && (t.from || []).includes(st)) ? i : -1)
+    .filter(i => i !== -1);
+  const pos = matching.findIndex(i => currentDoc.transitions[i].id === transId);
+  const targetPos = pos + delta;
+  if (pos < 0 || targetPos < 0 || targetPos >= matching.length) return;
+  const a = matching[pos], b = matching[targetPos];
+  [currentDoc.transitions[a], currentDoc.transitions[b]] = [currentDoc.transitions[b], currentDoc.transitions[a]];
+  markDirty();
+}
+
+function buildMethodStub(name, role) {
+  if (role === "guard") {
+    return `def ${name}(self, ev=None) -> bool:\n    return True`;
+  }
+  if (role === "state") {
+    return `async def ${name}(self) -> str | None:\n    # Usa self.api e self.ctx; ritorna il nome dell'evento di uscita\n    return "done"`;
+  }
+  return `async def ${name}(self, ev=None) -> None:\n    # Hook pre/post: aggiorna self.ctx o chiama self.api\n    pass`;
+}
+
+function createStubMethod(name, role) {
+  if (!currentDoc || currentDoc.readonly) return;
+  if (!currentDoc.custom_methods) currentDoc.custom_methods = {};
+  if (!currentDoc.custom_methods[name]) {
+    const src = buildMethodStub(name, role);
+    currentDoc.custom_methods[name] = { name, is_async: src.startsWith("async "), source: src };
+  }
+  selected = { type: "method", id: name };
+  markDirty();
+}
+
+function openOrCreateMethod(name, role) {
+  if ((currentDoc.custom_methods || {})[name]) {
+    selectMethod(name);
+  } else {
+    createStubMethod(name, role);
+  }
+}
+
+function promptNewMethod() {
+  if (!currentDoc || currentDoc.readonly) return;
+  const name = prompt("Nome del metodo custom (es. cargo_almost_full):");
+  if (!name || !/^[a-zA-Z_][a-zA-Z0-9_]*$/.test(name.trim())) {
+    if (name) showToast("Nome metodo Python non valido", true);
+    return;
+  }
+  const role = prompt("Ruolo: guard | hook | state", "guard") || "guard";
+  createStubMethod(name.trim(), role.trim());
+}
+
+function updateMethodSource(name, source) {
+  if (!currentDoc || currentDoc.readonly) return;
+  const m = currentDoc.custom_methods[name];
+  if (!m) return;
+  m.source = source;
+  m.is_async = source.trimStart().startsWith("async def ");
+  dirty = true;
+  renderHeaderBadges();
+  clearTimeout(validateTimer);
+  validateTimer = setTimeout(runLiveValidate, 300);
+}
+
+function deleteMethod(name) {
+  if (!currentDoc || currentDoc.readonly) return;
+  delete currentDoc.custom_methods[name];
+  selected = { type: "state", id: currentDoc.initial };
+  markDirty();
+}
+
+function selectState(st) { selected = { type: "state", id: st }; renderAll(); }
+function selectTransition(id) { selected = { type: "trans", id }; renderAll(); }
+function selectMethod(name) { selected = { type: "method", id: name }; renderAll(); }
+
+function setView(v) {
+  currentView = v;
+  document.getElementById("tabFlow").classList.toggle("active", v === "flow");
+  document.getElementById("tabYaml").classList.toggle("active", v === "yaml");
+  document.getElementById("canvasStage").style.display = v === "flow" ? "block" : "none";
+  document.getElementById("canvasLegend").style.display = v === "flow" ? "flex" : "none";
+  document.getElementById("yamlView").classList.toggle("visible", v === "yaml");
+  if (v === "flow") renderCanvas();
+  else renderYaml();
+}
+
+/* ── Simulator ── */
+function toggleSim() {
+  simActive = !simActive;
+  document.getElementById("simBar").classList.toggle("visible", simActive);
+  document.getElementById("simToggleBtn").classList.toggle("sim-active", simActive);
+  if (simActive && currentDoc) {
+    simState = currentDoc.initial || "ready";
+    lastSimFiredTransId = null;
+  }
+  renderAll();
+}
+
+function resetSim() {
+  if (!currentDoc) return;
+  simState = currentDoc.initial || "ready";
+  lastSimFiredTransId = null;
+  document.getElementById("simLog").textContent = `Reset su '${simState}'.`;
+  renderAll();
+}
+
+function toggleSimGuard(g) {
+  simGuards[g] = !simGuards[g];
+  renderSimBar();
+}
+
+function fireSimEvent(ev) {
+  if (!currentDoc) return;
+  const candidates = (currentDoc.transitions || []).filter(
+    t => ((t.from || []).includes(simState) || (t.from || []).includes("*")) && t.event === ev
+  );
+  for (const t of candidates) {
+    if (!t.guard || simGuards[t.guard]) {
+      const prev = simState;
+      lastSimFiredTransId = t.id;
+      if (t.to !== ".") simState = t.to;
+      document.getElementById("simLog").textContent =
+        `✓ ${prev} --[${ev}${t.guard ? ` & ${t.guard}` : ""}]--> ${t.to === "." ? prev + " (in-place)" : simState}`;
+      renderAll();
+      return;
+    }
+  }
+  document.getElementById("simLog").textContent = `✗ Nessuna guardia soddisfatta per '${ev}' in '${simState}'.`;
+}
+
+function renderSimBar() {
+  if (!simActive || !currentDoc) return;
+  document.getElementById("simStateBadge").textContent = simState;
+  const relevant = (currentDoc.transitions || []).filter(
+    t => (t.from || []).includes(simState) || (t.from || []).includes("*")
+  );
+  const guards = [...new Set(relevant.map(t => t.guard).filter(Boolean))];
+  const events = [...new Set(relevant.map(t => t.event))];
+
+  document.getElementById("simGuards").innerHTML = guards.length
+    ? `<span style="font-size:11px;color:var(--text-muted)">Guardie:</span>` + guards.map(g => `
+        <span class="guard-toggle ${simGuards[g] ? "on" : ""}" onclick="toggleSimGuard('${g}')">
+          ${simGuards[g] ? "✓" : "○"} ${g}
+        </span>
+      `).join("")
+    : `<span style="font-size:11px;color:var(--text-muted)">Nessuna guardia in questo stato</span>`;
+
+  document.getElementById("simEvents").innerHTML = events.map(ev => `
+    <button class="ev-fire-btn" onclick="fireSimEvent('${ev}')">⚡ ${ev}</button>
+  `).join("");
+}
+
+function renderAll() {
+  renderHeaderBadges();
+  renderLeftRail();
+  renderCanvas();
+  renderYaml();
+  renderInspector();
+  renderSimBar();
+}
+
+/* ── Picker Modal (Events, Guards, Hooks, Destination States) ── */
+const EVENT_DESCRIPTIONS = {
+  start: "Emesso automaticamente all'avvio della procedura e ogni volta che entri nello stato 'ready'.",
+  done: "Emesso dallo stato 'harvesting' al termine di una chiamata extract / survey / siphon.",
+  sold: "Emesso dallo stato 'selling' dopo aver venduto il cargo ed eseguito l'eventuale refuel.",
+  scanned: "Emesso dallo stato 'scanning' dopo aver aggiornato i dati del waypoint corrente.",
+  refresh: "Emesso dallo stato 'watching' al termine del ciclo periodico di refresh (60s).",
+  no_target: "Emesso dallo stato 'navigating' se ctx.target è vuoto o non impostato.",
+  arrived: "Evento TUI autowired (ShipArrived): la nave ha completato un transito.",
+  cooldown_ready: "Evento TUI autowired (CooldownReady): il cooldown del reattore/estrazione è scaduto.",
+  ship_updated: "Evento TUI autowired (ShipUpdated): aggiornamento stato nave ricevuto dalla TUI.",
+  market_updated: "Evento TUI autowired (MarketUpdated): dati di mercato aggiornati.",
+  shipyard_updated: "Evento TUI autowired (ShipyardUpdated): dati cantiere aggiornati.",
+  contract_updated: "Evento TUI autowired (ContractUpdated): stato contratto aggiornato.",
+  agent_updated: "Evento TUI autowired (AgentUpdated): crediti/stato agente aggiornati.",
+  api_error: "Evento TUI autowired (ApiErrorEvent): errore API durante una richiesta.",
+};
+
+let pickerCtx = null; // { transId, field }
+
+function describeFieldValue(field, val) {
+  if (!val) {
+    if (field === "guard") return "Nessuna guardia: questo ramo funge da fallback (else).";
+    return "";
+  }
+  if (field === "event") {
+    if (EVENT_DESCRIPTIONS[val]) return EVENT_DESCRIPTIONS[val];
+    if (val.startsWith("fleet:")) return "Evento FleetBus condiviso tra navi (multi-ship).";
+    return "Evento custom o trigger manuale da UI [5] AUTO.";
+  }
+  if (field === "guard") {
+    const g = (catalog.guards || []).find(x => x.name === val);
+    if (g) return g.description;
+    if ((currentDoc && currentDoc.custom_methods || {})[val]) return "Guardia Python custom definita in questa procedura.";
+    return "Guardia custom (metodo non ancora definito).";
+  }
+  if (field === "pre" || field === "post") {
+    const h = (catalog.hooks || []).find(x => x.name === val);
+    if (h) return h.description + (h.writes && h.writes.length ? ` (scrive: ${h.writes.join(", ")})` : "");
+    if ((currentDoc && currentDoc.custom_methods || {})[val]) return "Hook Python custom definito in questa procedura.";
+    return "Hook custom (metodo non ancora definito).";
+  }
+  if (field === "to") {
+    if (val === ".") return "Azione in-place: esegue eventuali hook senza cambiare o ri-eseguire lo stato.";
+    const s = (catalog.states || []).find(x => x.name === val);
+    if (s) return s.description;
+    if ((currentDoc && currentDoc.custom_methods || {})[val]) return "Stato Python custom definito in questa procedura.";
+    return "Stato personalizzato (solo attesa se senza metodo Python).";
+  }
+  return "";
+}
+
+function buildPickerGroups(field) {
+  const groups = [];
+  const customMethods = Object.values((currentDoc && currentDoc.custom_methods) || {});
+
+  if (field === "event") {
+    groups.push({
+      title: "Eventi emessi dagli stati",
+      items: (catalog.state_events || []).map(name => ({
+        value: name,
+        label: name,
+        tag: "STATE",
+        tagCls: "",
+        desc: EVENT_DESCRIPTIONS[name] || "Evento emesso da uno stato.",
+      })),
+    });
+    groups.push({
+      title: "Eventi Autowired (TUI)",
+      items: (catalog.autowired_events || []).map(e => ({
+        value: e.name,
+        label: e.name,
+        tag: "AUTOWIRED",
+        tagCls: "auto",
+        desc: EVENT_DESCRIPTIONS[e.name] || `Collegato a ${e.event_class}.`,
+        ctx: `TUI: ${e.event_class}`,
+      })),
+    });
+    const fleetTopics = catalog.fleet_topics || [];
+    if (fleetTopics.length) {
+      groups.push({
+        title: "FleetBus (multi-nave)",
+        items: fleetTopics.map(topic => ({
+          value: topic,
+          label: topic,
+          tag: "FLEET",
+          tagCls: "fleet",
+          desc: "Topic FleetBus usato in altre procedure.",
+        })),
+      });
+    }
+    groups.push({
+      title: "Comandi UI comuni",
+      items: [
+        { value: "pause", label: "pause", tag: "UI", tagCls: "wait", desc: "Comando manuale per mettere in pausa l'automa." },
+        { value: "resume", label: "resume", tag: "UI", tagCls: "wait", desc: "Comando manuale per riprendere da paused/error." },
+        { value: "sell_now", label: "sell_now", tag: "UI", tagCls: "wait", desc: "Comando manuale per forzare la vendita del cargo." },
+      ],
+    });
+  } else if (field === "guard") {
+    groups.push({
+      title: "Default",
+      items: [{
+        value: "",
+        label: "(nessuna guardia — fallback else)",
+        tag: "FALLBACK",
+        tagCls: "none",
+        desc: "Scatta sempre se nessuna transizione precedente sullo stesso evento ha soddisfatto la propria guardia.",
+      }],
+    });
+    if (customMethods.length) {
+      groups.push({
+        title: "Metodi Custom in questa procedura",
+        items: customMethods.map(m => ({
+          value: m.name,
+          label: m.name,
+          tag: "CUSTOM",
+          tagCls: "custom",
+          desc: `Metodo Python definito nella classe ${currentDoc.class_name}.`,
+        })),
+      });
+    }
+    groups.push({
+      title: "Guardie Built-in (YamlFSM & SpaceTradersFSM)",
+      items: (catalog.guards || []).map(g => ({
+        value: g.name,
+        label: g.name,
+        tag: g.owner === "YamlFSM" ? "CORE" : "BUILT-IN",
+        tagCls: "",
+        desc: g.description,
+        ctx: g.reads && g.reads.length ? `reads: ${g.reads.join(", ")}` : "",
+      })),
+    });
+  } else if (field === "pre" || field === "post") {
+    groups.push({
+      title: "Default",
+      items: [{
+        value: "",
+        label: "(nessun hook)",
+        tag: "NONE",
+        tagCls: "none",
+        desc: "Non esegue nessuna azione extra durante la transizione.",
+      }],
+    });
+    if (customMethods.length) {
+      groups.push({
+        title: "Metodi Custom in questa procedura",
+        items: customMethods.map(m => ({
+          value: m.name,
+          label: m.name,
+          tag: "CUSTOM",
+          tagCls: "custom",
+          desc: `Metodo Python definito nella classe ${currentDoc.class_name}.`,
+        })),
+      });
+    }
+    groups.push({
+      title: "Hook Built-in (SpaceTradersFSM)",
+      items: (catalog.hooks || []).map(h => ({
+        value: h.name,
+        label: h.name,
+        tag: "BUILT-IN",
+        tagCls: "",
+        desc: h.description,
+        ctx: h.writes && h.writes.length ? `writes: ${h.writes.join(", ")}` : "",
+      })),
+    });
+  } else if (field === "to") {
+    groups.push({
+      title: "Azione senza cambio stato",
+      items: [{
+        value: ".",
+        label: ". (in-place)",
+        tag: "IN-PLACE",
+        tagCls: "none",
+        desc: "Rimane nello stato corrente senza ri-eseguirlo (utile per comandi come clear_surveys).",
+      }],
+    });
+    const usedStates = new Set();
+    if (currentDoc) {
+      usedStates.add(currentDoc.initial);
+      for (const t of currentDoc.transitions || []) {
+        for (const s of t.from || []) if (s !== "*") usedStates.add(s);
+        if (t.to && t.to !== ".") usedStates.add(t.to);
+      }
+    }
+    const builtinMap = new Map((catalog.states || []).map(s => [s.name, s]));
+    const customUsed = [...usedStates].filter(s => !builtinMap.has(s));
+    if (customUsed.length) {
+      groups.push({
+        title: "Stati Custom in questa procedura",
+        items: customUsed.map(s => ({
+          value: s,
+          label: s,
+          tag: "CUSTOM",
+          tagCls: "custom",
+          desc: (currentDoc.custom_methods || {})[s]
+            ? "Stato custom con handler Python."
+            : "Stato custom di attesa (nessun handler Python).",
+        })),
+      });
+    }
+    groups.push({
+      title: "Stati Built-in (SpaceTradersFSM)",
+      items: (catalog.states || []).map(s => {
+        const ctxBits = [];
+        if (s.reads && s.reads.length) ctxBits.push("reads: " + s.reads.join(", "));
+        if (s.emits && s.emits.length) ctxBits.push("emits: " + s.emits.join(", "));
+        return {
+          value: s.name,
+          label: s.name,
+          tag: s.kind === "wait" ? "WAIT" : (s.kind === "initial" ? "INITIAL" : "BUILT-IN"),
+          tagCls: s.kind === "wait" ? "wait" : "",
+          desc: s.description,
+          ctx: ctxBits.join(" · "),
+        };
+      }),
+    });
+  }
+
+  return groups;
+}
+
+function openPicker(transId, field) {
+  if (!currentDoc || currentDoc.readonly) return;
+  pickerCtx = { transId, field };
+  const titles = {
+    event: "Scegli Evento Trigger",
+    guard: "Scegli Guardia [guard]",
+    pre: "Scegli Hook /pre",
+    post: "Scegli Hook :post",
+    to: "Scegli Stato Destinazione",
+  };
+  document.getElementById("pickerTitle").textContent = titles[field] || "Seleziona";
+  const input = document.getElementById("pickerSearch");
+  input.value = "";
+  document.getElementById("pickerBackdrop").classList.add("open");
+  renderPickerList();
+  requestAnimationFrame(() => input.focus());
+}
+
+function closePicker() {
+  pickerCtx = null;
+  document.getElementById("pickerBackdrop").classList.remove("open");
+}
+
+function applyPickerValue(val, createStubRole = null) {
+  if (!pickerCtx) return;
+  const { transId, field } = pickerCtx;
+  closePicker();
+  updateTransField(transId, field, val);
+  if (createStubRole && val && val !== ".") {
+    createStubMethod(val, createStubRole);
+  }
+}
+
+function renderPickerList() {
+  if (!pickerCtx) return;
+  const { transId, field } = pickerCtx;
+  const trans = (currentDoc.transitions || []).find(t => t.id === transId);
+  const currentVal = trans ? (trans[field] || "") : "";
+  const query = document.getElementById("pickerSearch").value.trim();
+  const qLower = query.toLowerCase();
+
+  const groups = buildPickerGroups(field);
+  let exactMatch = false;
+  let html = "";
+
+  for (const g of groups) {
+    const filtered = g.items.filter(it => {
+      if (it.value.toLowerCase() === qLower) exactMatch = true;
+      if (!qLower) return true;
+      return (
+        it.label.toLowerCase().includes(qLower) ||
+        it.value.toLowerCase().includes(qLower) ||
+        (it.desc && it.desc.toLowerCase().includes(qLower))
+      );
+    });
+    if (!filtered.length) continue;
+    html += `<div class="picker-group-title">${g.title}</div>`;
+    for (const it of filtered) {
+      const isCur = it.value === currentVal;
+      const safeVal = it.value.replace(/'/g, "\\'");
+      html += `
+        <div class="picker-item ${isCur ? "active" : ""}" onclick="applyPickerValue('${safeVal}')">
+          <div class="picker-item-top">
+            <span class="picker-item-name">
+              ${it.label}
+              <span class="picker-tag ${it.tagCls}">${it.tag}</span>
+            </span>
+            ${isCur ? `<span style="color:var(--accent-initial);font-weight:700;">✓</span>` : ""}
+          </div>
+          ${it.desc ? `<div class="picker-item-desc">${it.desc}</div>` : ""}
+          ${it.ctx ? `<div class="picker-item-ctx">${it.ctx}</div>` : ""}
+        </div>
+      `;
+    }
+  }
+
+  document.getElementById("pickerBody").innerHTML =
+    html || `<div style="padding:18px;text-align:center;color:var(--text-muted);font-size:12px;">Nessun elemento esistente corrisponde a "${query}".</div>`;
+
+  // Dynamic "Create new" bar when typing a new identifier
+  const createBar = document.getElementById("pickerCreateBar");
+  const validIdent = field === "event"
+    ? /^(fleet:)?[a-zA-Z_][a-zA-Z0-9_]*$/.test(query)
+    : /^[a-zA-Z_][a-zA-Z0-9_]*$/.test(query);
+
+  if (query && !exactMatch && validIdent) {
+    const safeQ = query.replace(/'/g, "\\'");
+    const role = field === "guard" ? "guard" : (field === "to" ? "state" : (field === "pre" || field === "post" ? "hook" : null));
+    createBar.style.display = "flex";
+    createBar.innerHTML = `
+      <span style="font-size:12px;color:var(--text-secondary);">
+        Nuovo valore: <strong style="font-family:var(--font-mono);color:var(--accent-custom)">${query}</strong>
+      </span>
+      <div style="display:flex;gap:6px;">
+        <button class="btn btn-xs" onclick="applyPickerValue('${safeQ}')">Usa solo nome</button>
+        ${role ? `<button class="btn btn-xs primary" onclick="applyPickerValue('${safeQ}', '${role}')">+ Crea con stub Python</button>` : ""}
+      </div>
+    `;
+  } else {
+    createBar.style.display = "none";
+  }
+}
+
+window.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && pickerCtx) {
+    e.preventDefault();
+    closePicker();
+    return;
+  }
+  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") {
+    e.preventDefault();
+    if (dirty && currentDoc && !currentDoc.readonly) saveCurrent();
+  }
+});
+
+window.addEventListener("resize", () => {
+  if (currentView === "flow") renderCanvas();
+});
+
+init();
+</script>
+</body>
+</html>

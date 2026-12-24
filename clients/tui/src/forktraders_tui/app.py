@@ -83,7 +83,7 @@ _IDLE_BAR_HINTS: dict[str, str] = {
     "market-view": "IDLE [MARKET] | [b] Buy  [s] Sell  [t] Transfer  [j] Jettison  [v/V] Mkt  [f] Fleet  [Space] Pag",
     "contract-view": "IDLE [CONTRACTS] | [g] Negotiate  [v] Accept  [l] Deliver  [h] Fulfill  [u] Supply  [f] Fleet  [Space] Pag",
     "shipyard-view": "IDLE [SHIPYARD] | [b] Buy  [h] Repair  [v] Quotes  [X] Scrap  [i] Install  [u] Remove  [f] Fleet",
-    "auto-view": "IDLE [AUTO] | [a] Attach/Edit  [D] Detach  [f] Fleet  + active FSM keys",
+    "auto-view": "IDLE [AUTO] | [a] Attach/Edit  [W] Studio  [D] Detach  [f] Fleet  + active FSM keys",
 }
 
 _COMMS_EVENT_TYPES = (
@@ -203,6 +203,8 @@ class ForkTradersTuiApp(App[None]):
         self._refresh_scheduled: bool = False
         self._last_procedure_path: str = ""
         self._inspected_market_wp: str | None = None
+        self._fsm_studio_server: Any = None
+        self._fsm_studio_url: str | None = None
 
         # Key-chord state machine
         self._chord_state: str = "IDLE"
@@ -259,6 +261,15 @@ class ForkTradersTuiApp(App[None]):
 
         await self.procedure_runner.shutdown()
         self.store.save_cache()
+
+        if self._fsm_studio_server is not None:
+            try:
+                self._fsm_studio_server.shutdown()
+                self._fsm_studio_server.server_close()
+            except Exception:
+                pass
+            self._fsm_studio_server = None
+            self._fsm_studio_url = None
 
         if self.socket_client is not None and self.socket_client.connected:
             try:
@@ -1002,6 +1013,11 @@ class ForkTradersTuiApp(App[None]):
                 return
             if char == "E" or key in ("E", "shift+e"):
                 self.action_bridge_cmd("procedure")
+                event.prevent_default()
+                event.stop()
+                return
+            if char == "W" or key in ("W", "shift+w"):
+                self.open_fsm_studio()
                 event.prevent_default()
                 event.stop()
                 return
@@ -1852,10 +1868,56 @@ class ForkTradersTuiApp(App[None]):
     def on_auto_view_edit_requested(self, _: AutoView.EditRequested) -> None:
         self.action_bridge_cmd("procedure")
 
+    def on_auto_view_studio_requested(self, _: AutoView.StudioRequested) -> None:
+        self.open_fsm_studio()
+
     def on_auto_view_detach_requested(self, _: AutoView.DetachRequested) -> None:
         ship_sym = self.store.selected_ship_symbol
         if ship_sym:
             self.run_worker(self._detach_procedure_for_ship(ship_sym))
+
+    def open_fsm_studio(self, *, open_browser: bool = True) -> str | None:
+        """Start (if needed) the embedded local FSM Studio server and open it in the browser."""
+        import threading
+        import webbrowser
+
+        from forktraders_tui.fsm_studio.server import create_server
+        from forktraders_tui.procedures.loader import (
+            default_procedures_dir,
+            seed_default_procedures,
+        )
+
+        if self._fsm_studio_server is None:
+            try:
+                seed_default_procedures()
+                server = create_server(host="127.0.0.1", port=0)
+                thread = threading.Thread(
+                    target=server.serve_forever,
+                    name="forktraders-fsm-studio",
+                    daemon=True,
+                )
+                thread.start()
+                self._fsm_studio_server = server
+                port = server.server_address[1]
+                self._fsm_studio_url = f"http://127.0.0.1:{port}"
+            except OSError as exc:
+                self.notify(f"Failed to start FSM Studio: {exc}", severity="error")
+                return None
+
+        url = self._fsm_studio_url or ""
+        ship_sym = self.store.selected_ship_symbol
+        if ship_sym:
+            proc = self.procedure_runner.get_procedure(ship_sym)
+            proc_name = getattr(proc, "name", "") if proc is not None else ""
+            if proc_name:
+                candidate = default_procedures_dir() / f"{proc_name}.py"
+                if candidate.is_file():
+                    url = f"{url}?proc=user/{candidate.name}"
+
+        if open_browser and url:
+            webbrowser.open(url)
+        self.notify(f"FSM Studio: {url}", title="AUTO")
+        return url
 
     async def _trigger_auto_transition(self, ship_symbol: str, event_name: str) -> None:
         await self.procedure_runner.fire_ui_event(ship_symbol, event_name)

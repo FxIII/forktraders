@@ -32,6 +32,9 @@ class AutoView(Vertical):
     class DetachRequested(Message):
         """Posted when the user clicks Detach."""
 
+    class StudioRequested(Message):
+        """Posted when the user clicks Studio to open the web FSM editor."""
+
     def __init__(self, **kwargs: Any) -> None:
         super().__init__(**kwargs)
         self._last_actions_sig: tuple[tuple[str, str, str, str | None], ...] = ()
@@ -44,6 +47,7 @@ class AutoView(Vertical):
             yield Horizontal(id="auto-ui-buttons")
             yield Button("[a] Attach", id="btn-auto-attach", classes="auto-btn")
             yield Button("[E] Edit", id="btn-auto-edit", classes="auto-btn")
+            yield Button("[W] Studio", id="btn-auto-studio", classes="auto-btn")
             yield Button("[D] Detach", id="btn-auto-detach", classes="auto-btn")
         with Horizontal(id="auto-split"):
             with Vertical(id="auto-ctx-pane"):
@@ -70,6 +74,8 @@ class AutoView(Vertical):
             self.post_message(self.AttachRequested())
         elif btn_id == "btn-auto-edit":
             self.post_message(self.EditRequested())
+        elif btn_id == "btn-auto-studio":
+            self.post_message(self.StudioRequested())
         elif btn_id == "btn-auto-detach":
             self.post_message(self.DetachRequested())
         elif btn_id.startswith("btn-fsm-"):

@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import importlib.util
 import inspect
+import os
+import shlex
+import shutil
 import uuid
 from pathlib import Path
 from typing import Any
@@ -13,6 +16,55 @@ from forktraders_tui.procedures.protocol import ShipProcedure
 
 class ProcedureLoadError(RuntimeError):
     """Raised when a `.py` procedure script cannot be loaded or validated."""
+
+
+def default_procedures_dir() -> Path:
+    """Return the default user procedures directory (`~/.config/forktraders-tui/procedures`)."""
+    return Path.home() / ".config" / "forktraders-tui" / "procedures"
+
+
+def seed_default_procedures(directory: Path | None = None) -> list[Path]:
+    """Copy bundled procedure templates into `directory` if missing (never overwrites)."""
+    target = directory if directory is not None else default_procedures_dir()
+    try:
+        target.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        return []
+    templates_dir = Path(__file__).resolve().parent / "templates"
+    created: list[Path] = []
+    if templates_dir.is_dir():
+        for src in sorted(templates_dir.glob("*.py")):
+            if src.name.startswith("_"):
+                continue
+            dest = target / src.name
+            if not dest.exists():
+                try:
+                    shutil.copy2(src, dest)
+                    created.append(dest)
+                except OSError:
+                    continue
+    return created
+
+
+def resolve_editor() -> list[str]:
+    """Return the command list for the user's preferred text editor."""
+    raw = (os.environ.get("VISUAL") or os.environ.get("EDITOR") or "").strip()
+    if raw:
+        return shlex.split(raw)
+    for candidate in ("nano", "vi"):
+        if shutil.which(candidate):
+            return [candidate]
+    return ["vi"]
+
+
+def discover_user_procedures(directory: Path | None = None) -> list[Path]:
+    """Return sorted `.py` procedure scripts found in `directory` (or default dir)."""
+    target = directory if directory is not None else default_procedures_dir()
+    if not target.is_dir():
+        return []
+    return sorted(
+        p for p in target.iterdir() if p.is_file() and p.suffix == ".py" and not p.name.startswith("_")
+    )
 
 
 def load_procedure_from_file(path: Path | str) -> ShipProcedure:

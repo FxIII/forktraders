@@ -5,7 +5,9 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from datetime import datetime
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
 from forktraders_tui.events import (
@@ -35,15 +37,24 @@ class ProcedureContext:
         ship_symbol: str,
         store: StateStore,
         event_bus: EventBus,
+        *,
+        params: dict[str, Any] | None = None,
     ) -> None:
         self.ship_symbol = ship_symbol
         self._store = store
         self._event_bus = event_bus
+        self.params: dict[str, Any] = dict(params) if params else {}
+        self._scheduled_tasks: set[asyncio.Task[None]] = set()
 
     @property
     def ship(self) -> dict[str, Any]:
         """Current state dictionary for the bound ship."""
         return self._store.ships.get(self.ship_symbol, {})
+
+    @property
+    def ships(self) -> dict[str, dict[str, Any]]:
+        """Read-only view of all ships known to the store."""
+        return self._store.ships
 
     @property
     def agent(self) -> dict[str, Any]:
@@ -57,6 +68,73 @@ class ProcedureContext:
         if not isinstance(system_symbol, str) or not system_symbol:
             return []
         return self._store.waypoints.get(system_symbol, [])
+
+    @property
+    def markets(self) -> dict[str, dict[str, Any]]:
+        """Cached market payloads keyed by waypoint symbol."""
+        return self._store.markets
+
+    @property
+    def shipyards(self) -> dict[str, dict[str, Any]]:
+        """Cached shipyard payloads keyed by waypoint symbol."""
+        return self._store.shipyards
+
+    @property
+    def constructions(self) -> dict[str, dict[str, Any]]:
+        """Cached construction site payloads keyed by waypoint symbol."""
+        return self._store.constructions
+
+    @property
+    def contracts(self) -> list[dict[str, Any]]:
+        """Cached agent contracts list."""
+        return self._store.contracts
+
+    @property
+    def now(self) -> datetime:
+        """Current UTC datetime from the store clock."""
+        return self._store.now()
+
+    def remaining_transit_seconds(self) -> int:
+        """Return remaining transit seconds for the bound ship."""
+        return self._store.remaining_transit_seconds(self.ship_symbol)
+
+    def remaining_cooldown_seconds(self) -> int:
+        """Return remaining reactor cooldown seconds for the bound ship."""
+        return self._store.remaining_cooldown_seconds(self.ship_symbol)
+
+    def schedule_after(
+        self,
+        delay_seconds: float,
+        callback: Callable[[ProcedureContext], Awaitable[Any] | Any],
+    ) -> asyncio.Task[None]:
+        """Schedule a cancellable async/sync callback after `delay_seconds`."""
+
+        async def _runner() -> None:
+            try:
+                if delay_seconds > 0:
+                    await asyncio.sleep(delay_seconds)
+                result = callback(self)
+                if asyncio.iscoroutine(result) or isinstance(result, Awaitable):
+                    await result
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                logger.exception(
+                    "Scheduled callback failed for %s: %s", self.ship_symbol, exc
+                )
+                self.log(f"Scheduled task error: {exc}", level="ERROR")
+
+        task = asyncio.get_running_loop().create_task(_runner())
+        self._scheduled_tasks.add(task)
+        task.add_done_callback(self._scheduled_tasks.discard)
+        return task
+
+    def cancel_scheduled(self) -> None:
+        """Cancel all pending tasks created via `schedule_after`."""
+        for task in list(self._scheduled_tasks):
+            if not task.done():
+                task.cancel()
+        self._scheduled_tasks.clear()
 
     def log(self, message: str, *, level: str = "INFO") -> None:
         """Append a procedure log line and publish a `LogMessage` event."""
@@ -75,6 +153,24 @@ class ProcedureContext:
 
     async def refresh(self) -> dict[str, Any] | None:
         return await self._store.refresh_ship(self.ship_symbol)
+
+    async def refresh_system(self, system_symbol: str | None = None) -> None:
+        sys_sym = system_symbol or str(self.ship.get("nav", {}).get("systemSymbol") or "")
+        if sys_sym:
+            await self._store.refresh_system(sys_sym)
+
+    async def refresh_waypoint(self, waypoint_symbol: str | None = None) -> None:
+        wp_sym = waypoint_symbol or str(self.ship.get("nav", {}).get("waypointSymbol") or "")
+        sys_sym = str(self.ship.get("nav", {}).get("systemSymbol") or "")
+        if not sys_sym and wp_sym and "-" in wp_sym:
+            parts = wp_sym.split("-")
+            if len(parts) >= 2:
+                sys_sym = f"{parts[0]}-{parts[1]}"
+        if sys_sym and wp_sym:
+            await self._store.refresh_waypoint_details(sys_sym, wp_sym)
+
+    async def refresh_contracts(self) -> list[dict[str, Any]]:
+        return await self._store.refresh_contracts()
 
     async def orbit(self) -> Any:
         return await self._store.orbit(self.ship_symbol)
@@ -163,6 +259,40 @@ class ProcedureContext:
             contract_id, self.ship_symbol, trade_symbol, units
         )
 
+    async def accept_contract(self, contract_id: str) -> Any:
+        return await self._store.accept_contract(contract_id)
+
+    async def fulfill_contract(self, contract_id: str) -> Any:
+        return await self._store.fulfill_contract(contract_id)
+
+    async def supply_construction(
+        self,
+        waypoint_symbol: str,
+        trade_symbol: str,
+        units: int,
+    ) -> Any:
+        return await self._store.supply_construction(
+            waypoint_symbol, self.ship_symbol, trade_symbol, units
+        )
+
+    async def repair(self) -> Any:
+        return await self._store.repair_ship(self.ship_symbol)
+
+    async def scrap(self) -> Any:
+        return await self._store.scrap_ship(self.ship_symbol)
+
+    async def install_module(self, module_symbol: str) -> Any:
+        return await self._store.install_module(self.ship_symbol, module_symbol)
+
+    async def remove_module(self, module_symbol: str) -> Any:
+        return await self._store.remove_module(self.ship_symbol, module_symbol)
+
+    async def install_mount(self, mount_symbol: str) -> Any:
+        return await self._store.install_mount(self.ship_symbol, mount_symbol)
+
+    async def remove_mount(self, mount_symbol: str) -> Any:
+        return await self._store.remove_mount(self.ship_symbol, mount_symbol)
+
 
 @runtime_checkable
 class ShipProcedure(Protocol):
@@ -227,12 +357,18 @@ class ProcedureRunner:
             return (entry.procedure.name, f"PAUSED ({entry.procedure.state_label})", False)
         return (entry.procedure.name, entry.procedure.state_label, True)
 
-    async def attach(self, ship_symbol: str, procedure: ShipProcedure) -> None:
+    async def attach(
+        self,
+        ship_symbol: str,
+        procedure: ShipProcedure,
+        *,
+        params: dict[str, Any] | None = None,
+    ) -> None:
         """Attach `procedure` to `ship_symbol`, replacing any existing procedure."""
         if ship_symbol in self._entries:
             await self.detach(ship_symbol)
 
-        ctx = ProcedureContext(ship_symbol, self._store, self._event_bus)
+        ctx = ProcedureContext(ship_symbol, self._store, self._event_bus, params=params)
         queue: asyncio.Queue[TuiEvent] = asyncio.Queue()
         entry = _ProcedureEntry(
             ship_symbol=ship_symbol,
@@ -252,6 +388,7 @@ class ProcedureRunner:
         if entry is None:
             return
 
+        entry.context.cancel_scheduled()
         entry.task.cancel()
         with contextlib.suppress(asyncio.CancelledError):
             await entry.task
@@ -276,6 +413,7 @@ class ProcedureRunner:
         if entry is None or entry.paused:
             return
         entry.paused = True
+        entry.context.cancel_scheduled()
         await self._event_bus.publish(
             ProcedureStateChanged(
                 ship_symbol=ship_symbol,

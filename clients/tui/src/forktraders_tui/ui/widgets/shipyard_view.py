@@ -13,6 +13,8 @@ from textual.containers import Horizontal, Vertical
 from textual.message import Message
 from textual.widgets import Button, DataTable, Input, Static
 
+from forktraders_tui.ui.widgets.paged_table import PagedDataTable, apply_page_boundary
+
 HINT_LETTERS = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
 
 
@@ -234,7 +236,7 @@ class ShipyardView(Vertical):
         with Vertical(classes="section-panel", id="shipyard-catalog-panel"):
             yield Static("SHIPYARD CATALOG // NONE", classes="section-title", id="shipyard-header")
             yield Static("", id="shipyard-notice", classes="hidden")
-            yield DataTable(id="shipyard-ships-table", cursor_type="row")
+            yield PagedDataTable(id="shipyard-ships-table", cursor_type="row")
             with Horizontal(classes="action-bar", id="shipyard-catalog-actions"):
                 yield Button("[b u #ffb000]B[/]uy Ship", id="btn-buy-ship", variant="success", disabled=True)
 
@@ -250,7 +252,7 @@ class ShipyardView(Vertical):
         with Horizontal(id="shipyard-outfit-row"):
             with Vertical(classes="section-panel", id="modules-panel"):
                 yield Static("INSTALLED MODULES", classes="section-title", id="modules-header")
-                yield DataTable(id="modules-table", cursor_type="row")
+                yield PagedDataTable(id="modules-table", cursor_type="row")
                 with Horizontal(classes="action-bar", id="modules-actions"):
                     yield Input(
                         placeholder="MODULE_* symbol",
@@ -262,7 +264,7 @@ class ShipyardView(Vertical):
 
             with Vertical(classes="section-panel", id="mounts-panel"):
                 yield Static("INSTALLED MOUNTS", classes="section-title", id="mounts-header")
-                yield DataTable(id="mounts-table", cursor_type="row")
+                yield PagedDataTable(id="mounts-table", cursor_type="row")
                 with Horizontal(classes="action-bar", id="mounts-actions"):
                     yield Input(
                         placeholder="MOUNT_* symbol",
@@ -306,8 +308,7 @@ class ShipyardView(Vertical):
         page_size = self._effective_page_size("#shipyard-ships-table")
         return max(1, math.ceil(len(self._catalog_ships) / page_size))
 
-    def next_page(self, target: str | None = None) -> tuple[int, int]:
-        """Advance to the next page for `'catalog'`, `'modules'`, or `'mounts'` (wrapping to page 1)."""
+    def _resolve_page_target(self, target: str | None = None) -> str:
         valid_targets = ("catalog", "modules", "mounts")
         resolved = target if target in valid_targets else None
         if resolved is None and self._active_hint_target in valid_targets:
@@ -326,21 +327,47 @@ class ShipyardView(Vertical):
                     break
             else:
                 resolved = "catalog"
+        return resolved
 
+    def _step_page(self, delta: int, target: str | None = None) -> tuple[int, int]:
+        resolved = self._resolve_page_target(target)
         total_pages = self._total_pages(resolved)
         if resolved == "modules":
-            self._modules_page = (self._modules_page + 1) % total_pages
+            self._modules_page = (self._modules_page + delta) % total_pages
             current = self._modules_page + 1
         elif resolved == "mounts":
-            self._mounts_page = (self._mounts_page + 1) % total_pages
+            self._mounts_page = (self._mounts_page + delta) % total_pages
             current = self._mounts_page + 1
         else:
-            self._catalog_page = (self._catalog_page + 1) % total_pages
+            self._catalog_page = (self._catalog_page + delta) % total_pages
             current = self._catalog_page + 1
 
         if self.is_mounted:
             self._render_state()
         return (current, total_pages)
+
+    def next_page(self, target: str | None = None) -> tuple[int, int]:
+        """Advance to the next page for `'catalog'`, `'modules'`, or `'mounts'` (wrapping to page 1)."""
+        return self._step_page(1, target)
+
+    def prev_page(self, target: str | None = None) -> tuple[int, int]:
+        """Go to the previous page for `'catalog'`, `'modules'`, or `'mounts'` (wrapping to the last page)."""
+        return self._step_page(-1, target)
+
+    def on_paged_data_table_page_boundary(self, event: PagedDataTable.PageBoundary) -> None:
+        table_targets = {
+            "shipyard-ships-table": "catalog",
+            "modules-table": "modules",
+            "mounts-table": "mounts",
+        }
+        target = table_targets.get(event.table.id or "")
+        if target is None:
+            return
+        apply_page_boundary(
+            event,
+            self._total_pages(target),
+            lambda delta: self._step_page(delta, target),
+        )
 
     def set_hints(
         self,

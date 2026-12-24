@@ -12,6 +12,8 @@ from textual.containers import Horizontal, Vertical
 from textual.message import Message
 from textual.widgets import DataTable, Static
 
+from forktraders_tui.ui.widgets.paged_table import PagedDataTable, apply_page_boundary
+
 if TYPE_CHECKING:
     from forktraders_tui.store import StateStore
 
@@ -284,7 +286,7 @@ class SectorRadar(Horizontal):
             yield Static("", id="radar-legend")
         with Vertical(id="radar-waypoints-pane"):
             yield Static("WAYPOINTS", id="waypoints-header", classes="panel-header")
-            yield DataTable(id="waypoints-table", cursor_type="row")
+            yield PagedDataTable(id="waypoints-table", cursor_type="row")
 
     def on_mount(self) -> None:
         table = self.query_one("#waypoints-table", DataTable)
@@ -310,16 +312,23 @@ class SectorRadar(Horizontal):
         text = f"{base} ({self._page + 1}/{total_pages})" if total_pages > 1 else base
         self.query_one("#waypoints-header", Static).update(text)
 
-    def next_page(self) -> tuple[int, int]:
-        """Advance to the next waypoints page (wrapping to page 1)."""
+    def _step_page(self, delta: int) -> tuple[int, int]:
         total_pages = self._total_pages()
-        self._page = (self._page + 1) % total_pages
+        self._page = (self._page + delta) % total_pages
         if self.is_mounted:
             self._table_signature = None
             self._update_waypoints_header(total_pages)
             ship_x, ship_y = self._active_ship_coords()
             self._rebuild_table(ship_x, ship_y)
         return (self._page + 1, total_pages)
+
+    def next_page(self) -> tuple[int, int]:
+        """Advance to the next waypoints page (wrapping to page 1)."""
+        return self._step_page(1)
+
+    def prev_page(self) -> tuple[int, int]:
+        """Go to the previous waypoints page (wrapping to the last page)."""
+        return self._step_page(-1)
 
     def set_hints(
         self,
@@ -561,6 +570,16 @@ class SectorRadar(Horizontal):
             legend.update(
                 Text("★ Active Ship  ▲ Fleet  ● Planet  ◈ Station  ✦ Ast  ⬡ Gate", style="#5e8f79")
             )
+
+    def on_paged_data_table_page_boundary(self, event: PagedDataTable.PageBoundary) -> None:
+        if event.table.id != "waypoints-table":
+            return
+        apply_page_boundary(
+            event,
+            self._total_pages(),
+            self._step_page,
+            on_row_moved=self._handle_row_event,
+        )
 
     def on_data_table_row_highlighted(self, event: DataTable.RowHighlighted) -> None:
         if self._syncing:

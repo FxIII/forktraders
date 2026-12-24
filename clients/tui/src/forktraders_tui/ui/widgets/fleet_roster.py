@@ -303,6 +303,8 @@ class FleetRoster(Vertical):
                         if not isinstance(item, ShipRosterItem):
                             continue
                         sym = item.ship_symbol
+                        if sym not in self._ships:
+                            continue
                         active_hint = self._hints.get(sym)
                         renderable = _format_ship_entry(
                             self._ships[sym],

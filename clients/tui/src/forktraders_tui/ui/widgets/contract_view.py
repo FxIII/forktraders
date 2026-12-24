@@ -13,6 +13,8 @@ from textual.containers import Horizontal, Vertical
 from textual.message import Message
 from textual.widgets import Button, DataTable, Static
 
+from forktraders_tui.ui.widgets.paged_table import PagedDataTable, apply_page_boundary
+
 HINT_LETTERS = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
 
 
@@ -181,7 +183,7 @@ class ContractView(Vertical):
     def compose(self) -> ComposeResult:
         with Vertical(classes="section-panel", id="contracts-panel"):
             yield Static("AGENT CONTRACTS", classes="section-title", id="contracts-header")
-            yield DataTable(id="contracts-table", cursor_type="row")
+            yield PagedDataTable(id="contracts-table", cursor_type="row")
             yield Static("Select a contract to inspect delivery terms.", id="contract-detail")
             with Horizontal(classes="action-bar", id="contracts-actions"):
                 yield Button("Ne[b u #ffb000]g[/]otiate", id="btn-negotiate", disabled=True)
@@ -195,7 +197,7 @@ class ContractView(Vertical):
                 "No active construction site at the current waypoint.",
                 id="construction-empty",
             )
-            yield DataTable(id="construction-table", cursor_type="row")
+            yield PagedDataTable(id="construction-table", cursor_type="row")
             with Horizontal(classes="action-bar", id="construction-actions"):
                 yield Button("S[b u #ffb000]u[/]pply", id="btn-supply", variant="success", disabled=True)
 
@@ -226,8 +228,7 @@ class ContractView(Vertical):
         page_size = self._effective_page_size("#contracts-table")
         return max(1, math.ceil(len(self._contracts) / page_size))
 
-    def next_page(self, target: str | None = None) -> tuple[int, int]:
-        """Advance to the next page for `'contracts'` or `'construction'` (wrapping to page 1)."""
+    def _resolve_page_target(self, target: str | None = None) -> str:
         resolved = target if target in ("contracts", "construction") else None
         if resolved is None and self._active_hint_target in ("contracts", "construction"):
             resolved = self._active_hint_target
@@ -243,18 +244,40 @@ class ContractView(Vertical):
                 resolved = "construction"
             else:
                 resolved = "contracts"
+        return resolved
 
+    def _step_page(self, delta: int, target: str | None = None) -> tuple[int, int]:
+        resolved = self._resolve_page_target(target)
         total_pages = self._total_pages(resolved)
         if resolved == "construction":
-            self._construction_page = (self._construction_page + 1) % total_pages
+            self._construction_page = (self._construction_page + delta) % total_pages
             current = self._construction_page + 1
         else:
-            self._contracts_page = (self._contracts_page + 1) % total_pages
+            self._contracts_page = (self._contracts_page + delta) % total_pages
             current = self._contracts_page + 1
 
         if self.is_mounted:
             self._render_state()
         return (current, total_pages)
+
+    def next_page(self, target: str | None = None) -> tuple[int, int]:
+        """Advance to the next page for `'contracts'` or `'construction'` (wrapping to page 1)."""
+        return self._step_page(1, target)
+
+    def prev_page(self, target: str | None = None) -> tuple[int, int]:
+        """Go to the previous page for `'contracts'` or `'construction'` (wrapping to the last page)."""
+        return self._step_page(-1, target)
+
+    def on_paged_data_table_page_boundary(self, event: PagedDataTable.PageBoundary) -> None:
+        table_targets = {"contracts-table": "contracts", "construction-table": "construction"}
+        target = table_targets.get(event.table.id or "")
+        if target is None:
+            return
+        apply_page_boundary(
+            event,
+            self._total_pages(target),
+            lambda delta: self._step_page(delta, target),
+        )
 
     def set_hints(
         self,

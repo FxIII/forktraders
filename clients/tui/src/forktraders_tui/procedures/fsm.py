@@ -1,0 +1,706 @@
+"""Declarative YAML Finite State Machine (`YamlFSM`) & `SpaceTradersFSM` base."""
+
+from __future__ import annotations
+
+import asyncio
+from collections import deque
+from dataclasses import dataclass
+from datetime import UTC, datetime
+import inspect
+import re
+from types import SimpleNamespace
+from typing import TYPE_CHECKING, Any
+
+import yaml
+
+from forktraders_tui.events import (
+    AgentUpdated,
+    ApiErrorEvent,
+    ContractUpdated,
+    CooldownReady,
+    MarketUpdated,
+    ShipArrived,
+    ShipUpdated,
+    ShipyardUpdated,
+    TuiEvent,
+)
+from forktraders_tui.procedures.lib import (
+    cargo_free,
+    distance,
+    ensure_in_orbit,
+    find_nearest_marketplace,
+    has_mount,
+    is_stripped,
+    navigate_with_recovery,
+    pick_best_asteroid,
+    pick_best_survey,
+    refuel_if_needed,
+    sell_cargo,
+)
+
+if TYPE_CHECKING:
+    from forktraders_tui.procedures.protocol import ProcedureContext
+
+_NAME_RE = re.compile(r"^((?:fleet:)?[^/\[:]+)(?:/([^/\[:]+))?(?:\[([^\]]+)\])?(?::(.+))?$")
+_TRANSITION_ARROW_RE = re.compile(r"^(.+?)\s*->\s*(.+)$")
+_ASTEROID_TYPES = {"ENGINEERED_ASTEROID", "ASTEROID", "ASTEROID_BASE"}
+
+_AUTOWIRED_EVENT_MAP: tuple[tuple[type[Any], str], ...] = (
+    (ShipArrived, "arrived"),
+    (CooldownReady, "cooldown_ready"),
+    (ShipUpdated, "ship_updated"),
+    (MarketUpdated, "market_updated"),
+    (ShipyardUpdated, "shipyard_updated"),
+    (ContractUpdated, "contract_updated"),
+    (AgentUpdated, "agent_updated"),
+    (ApiErrorEvent, "api_error"),
+)
+
+
+@dataclass(frozen=True, slots=True)
+class FsmUiSpec:
+    """UI metadata for an event trigger exposed in `[5] AUTO`."""
+
+    key: str
+    label: str
+
+
+@dataclass(frozen=True, slots=True)
+class FsmTransition:
+    """Single parsed transition rule from a `YamlFSM` docstring."""
+
+    event: str
+    from_states: tuple[str, ...]
+    to: str | None
+    pre: str | None = None
+    guard: str | None = None
+    post: str | None = None
+    ui: FsmUiSpec | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class FsmUiAction:
+    """Active UI transition available in the current FSM state."""
+
+    event: str
+    key: str
+    label: str
+    to: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class FsmHistoryEntry:
+    """Recorded state transition for UI inspection."""
+
+    timestamp: datetime
+    from_state: str
+    to_state: str
+    event: str
+
+
+class LocalEventEmitter:
+    """Minimal async-friendly pub/sub emitter (`self.ev`) for `YamlFSM`."""
+
+    def __init__(self) -> None:
+        self._listeners: dict[str, list[Any]] = {}
+
+    def on(self, event: str, callback: Any) -> None:
+        self._listeners.setdefault(event, []).append(callback)
+
+    def off(self, event: str, callback: Any) -> None:
+        listeners = self._listeners.get(event)
+        if listeners and callback in listeners:
+            listeners.remove(callback)
+
+    async def emit(self, event: str, *args: Any, **kwargs: Any) -> None:
+        for cb in list(self._listeners.get(event, ())):
+            res = cb(*args, **kwargs)
+            if inspect.isawaitable(res):
+                await res
+
+
+async def _maybe_await(fn: Any, *args: Any, **kwargs: Any) -> Any:
+    res = fn(*args, **kwargs)
+    if inspect.isawaitable(res):
+        return await res
+    return res
+
+
+def _parse_transition_name(raw: str) -> tuple[str, str | None, str | None, str | None]:
+    match = _NAME_RE.match(raw.strip())
+    if match is None:
+        raise ValueError(f"Invalid FSM transition name: {raw!r}")
+    event, pre, guard, post = match.groups()
+    return (
+        event.strip(),
+        pre.strip() if pre else None,
+        guard.strip() if guard else None,
+        post.strip() if post else None,
+    )
+
+
+def _normalize_from(raw: Any) -> tuple[str, ...]:
+    if raw is None:
+        return ("*",)
+    if isinstance(raw, (list, tuple, set)):
+        items = tuple(str(x).strip() for x in raw if str(x).strip())
+        return items or ("*",)
+    text = str(raw).strip()
+    if not text:
+        return ("*",)
+    if (text.startswith("(") and text.endswith(")")) or (
+        text.startswith("[") and text.endswith("]")
+    ):
+        inner = text[1:-1]
+        items = tuple(part.strip() for part in inner.split(",") if part.strip())
+        return items or ("*",)
+    if "," in text:
+        items = tuple(part.strip() for part in text.split(",") if part.strip())
+        return items or ("*",)
+    return (text,)
+
+
+def _parse_ui(raw: Any, event_name: str, attrs: dict[str, Any] | None = None) -> FsmUiSpec | None:
+    if raw is True:
+        return FsmUiSpec(key="", label=event_name.replace("_", " ").title())
+    if isinstance(raw, dict):
+        key = str(raw.get("key") or "").strip()
+        label = str(raw.get("label") or event_name.replace("_", " ").title()).strip()
+        return FsmUiSpec(key=key, label=label)
+    if attrs and ("key" in attrs or "label" in attrs):
+        key = str(attrs.get("key") or "").strip()
+        label = str(attrs.get("label") or event_name.replace("_", " ").title()).strip()
+        return FsmUiSpec(key=key, label=label)
+    return None
+
+
+def _split_compact_src(lhs: str) -> tuple[tuple[str, ...], str]:
+    """Split optional `src - ev...` on the left side of `->`."""
+    match = re.match(r"^(.+?)\s+-\s+(.+)$", lhs.strip())
+    if match is None:
+        return (("*",), lhs.strip())
+    src_raw, ev_raw = match.groups()
+    return (_normalize_from(src_raw), ev_raw.strip())
+
+
+def _parse_compact_entry(spec_str: str, attrs: dict[str, Any] | None = None) -> FsmTransition:
+    arrow_match = _TRANSITION_ARROW_RE.match(spec_str.strip())
+    if arrow_match is None:
+        raise ValueError(f"Invalid compact FSM transition (missing '->'): {spec_str!r}")
+    lhs, rhs = arrow_match.groups()
+    from_states, ev_expr = _split_compact_src(lhs)
+    if attrs and "from" in attrs:
+        from_states = _normalize_from(attrs["from"])
+    to_raw = rhs.strip()
+    to_state = None if to_raw in (".", "self", "") else to_raw
+    event, pre, guard, post = _parse_transition_name(ev_expr)
+    ui = _parse_ui(attrs.get("ui") if attrs else None, event, attrs)
+    return FsmTransition(
+        event=event,
+        from_states=from_states,
+        to=to_state,
+        pre=pre,
+        guard=guard,
+        post=post,
+        ui=ui,
+    )
+
+
+def _parse_transitions(descr: dict[str, Any]) -> list[FsmTransition]:
+    parsed: list[FsmTransition] = []
+
+    for item in descr.get("transitions") or []:
+        if isinstance(item, str):
+            parsed.append(_parse_compact_entry(item))
+        elif isinstance(item, dict) and len(item) == 1:
+            spec_str, attrs = next(iter(item.items()))
+            if not isinstance(attrs, dict):
+                raise ValueError(f"Transition attributes must be a mapping: {item!r}")
+            parsed.append(_parse_compact_entry(str(spec_str), attrs))
+        else:
+            raise ValueError(f"Invalid transition entry: {item!r}")
+
+    for raw in descr.get("events") or []:
+        if not isinstance(raw, dict) or "name" not in raw:
+            raise ValueError(f"Invalid FSM event entry: {raw!r}")
+        event, pre, guard, post = _parse_transition_name(str(raw["name"]))
+        from_states = _normalize_from(raw.get("from"))
+        to_raw = raw.get("to")
+        to_state = None if to_raw in (None, ".", "self") else str(to_raw).strip()
+        ui = _parse_ui(raw.get("ui"), event, raw)
+        parsed.append(
+            FsmTransition(
+                event=event,
+                from_states=from_states,
+                to=to_state,
+                pre=pre,
+                guard=guard,
+                post=post,
+                ui=ui,
+            )
+        )
+
+    return parsed
+
+
+class YamlFSM:
+    """Base class for declarative YAML state-machine ship procedures.
+
+    Supports both compact `transitions:` (`src - ev/pre[guard]:post -> dest`) and
+    classic `pyfsm` `events:` mappings in the class docstring.
+    """
+
+    name: str = ""
+    api: ProcedureContext
+
+    def __init__(self) -> None:
+        doc = inspect.getdoc(self.__class__) or ""
+        if not doc.strip():
+            raise ValueError(f"{self.__class__.__name__} requires a YAML docstring specification")
+        descr = yaml.safe_load(doc)
+        if not isinstance(descr, dict):
+            raise ValueError(f"{self.__class__.__name__} docstring must parse to a YAML mapping")
+
+        if not self.name:
+            self.name = re.sub(r"(?<!^)(?=[A-Z])", "_", self.__class__.__name__).lower()
+
+        self.initial: str = str(descr.get("initial") or "idle")
+        self.current: str = self.initial
+        self.ctx: SimpleNamespace = SimpleNamespace()
+        self.ev: LocalEventEmitter = LocalEventEmitter()
+        self.history: deque[FsmHistoryEntry] = deque(maxlen=50)
+        self.last_error: str | None = None
+
+        self._transitions: dict[tuple[str, str], list[FsmTransition]] = {}
+        self._all_transitions: list[FsmTransition] = _parse_transitions(descr)
+        self._declared_events: set[str] = set()
+        self._states_order: list[str] = [self.initial]
+        self._state_task: asyncio.Task[None] | None = None
+        self._stopped: bool = False
+        self._on_transition_cb: Any = None
+
+        for trans in self._all_transitions:
+            self._declared_events.add(trans.event)
+            for src in trans.from_states:
+                self._transitions.setdefault((src, trans.event), []).append(trans)
+                if src != "*" and src not in self._states_order:
+                    self._states_order.append(src)
+            if trans.to and trans.to not in self._states_order:
+                self._states_order.append(trans.to)
+
+    @property
+    def state_label(self) -> str:
+        return self.current.upper()
+
+    def declared_events(self) -> set[str]:
+        """Return all event names declared in the YAML spec."""
+        return set(self._declared_events)
+
+    def all_states(self) -> list[str]:
+        """Return ordered state names declared in the YAML spec."""
+        return list(self._states_order)
+
+    def ui_transitions(self) -> list[FsmUiAction]:
+        """Return unique UI-triggerable transitions enabled for `self.current`."""
+        actions: list[FsmUiAction] = []
+        seen: set[str] = set()
+        for trans in self._all_transitions:
+            if trans.ui is None:
+                continue
+            if self.current not in trans.from_states and "*" not in trans.from_states:
+                continue
+            if (
+                "*" in trans.from_states
+                and self.current not in trans.from_states
+                and trans.to == self.current
+            ):
+                continue
+            if trans.event in seen:
+                continue
+            seen.add(trans.event)
+            actions.append(
+                FsmUiAction(
+                    event=trans.event,
+                    key=trans.ui.key,
+                    label=trans.ui.label,
+                    to=trans.to,
+                )
+            )
+        return actions
+
+    def context_snapshot(self) -> dict[str, Any]:
+        """Return a shallow dict of `self.ctx` attributes for UI display."""
+        return dict(vars(self.ctx))
+
+    # --- ShipProcedure lifecycle ---
+
+    async def on_start(self, ctx: ProcedureContext) -> None:
+        self.api = ctx
+        self._stopped = False
+        self.last_error = None
+        self.current = self.initial
+        self.history.clear()
+        attach_hook = getattr(self, "on_attach", None)
+        if callable(attach_hook):
+            await _maybe_await(attach_hook)
+        if "start" in self._declared_events:
+            fired = await self.fire("start")
+            if fired:
+                return
+        self._spawn_state(self.current)
+
+    async def on_event(self, event: TuiEvent, ctx: ProcedureContext) -> None:
+        self.api = ctx
+        for event_type, name in _AUTOWIRED_EVENT_MAP:
+            if isinstance(event, event_type) and name in self._declared_events:
+                await self.fire(name, event)
+                return
+
+    async def on_stop(self, ctx: ProcedureContext) -> None:
+        self.api = ctx
+        self._stopped = True
+        if "stop" in self._declared_events:
+            await self.fire("stop")
+        await self._cancel_state_task()
+
+    # --- Core FSM engine ---
+
+    def _resolve_handler(self, name: str | None) -> Any:
+        if not name:
+            return None
+        fn = getattr(self, name, None)
+        return fn if callable(fn) else None
+
+    async def _cancel_state_task(self) -> None:
+        task = self._state_task
+        self._state_task = None
+        if task is not None and not task.done() and task is not asyncio.current_task():
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+
+    def _spawn_state(self, state_name: str) -> None:
+        if self._stopped:
+            return
+        handler = self._resolve_handler(state_name)
+        if handler is None:
+            return
+
+        async def _run_state() -> None:
+            try:
+                result = await _maybe_await(handler)
+                if isinstance(result, str) and result and not self._stopped:
+                    await self.fire(result)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                self.last_error = str(exc)
+                if hasattr(self, "api"):
+                    self.api.log(f"[{self.current}] {exc}", level="ERROR")
+                if "error" in self._declared_events:
+                    await self.fire("error", exc)
+
+        self._state_task = asyncio.create_task(_run_state(), name=f"fsm-{self.name}-{state_name}")
+
+    async def fire(self, event: str, *args: Any, **kwargs: Any) -> bool:
+        """Attempt to trigger `event` from the current state."""
+        candidates = [
+            *self._transitions.get((self.current, event), ()),
+            *self._transitions.get(("*", event), ()),
+        ]
+        if not candidates:
+            return False
+
+        for trans in candidates:
+            pre_fn = self._resolve_handler(trans.pre)
+            if pre_fn is not None:
+                await _maybe_await(pre_fn, *args, **kwargs)
+
+            guard_fn = self._resolve_handler(trans.guard)
+            allowed = True if guard_fn is None else bool(await _maybe_await(guard_fn, *args, **kwargs))
+            if not allowed:
+                continue
+
+            prev_state = self.current
+            next_state = trans.to if trans.to is not None else prev_state
+            reenter = trans.to is not None
+
+            if reenter:
+                if asyncio.current_task() is self._state_task:
+                    self._state_task = None
+                else:
+                    await self._cancel_state_task()
+
+            self.current = next_state
+            self.history.append(
+                FsmHistoryEntry(
+                    timestamp=datetime.now(UTC),
+                    from_state=prev_state,
+                    to_state=next_state,
+                    event=event,
+                )
+            )
+
+            post_fn = self._resolve_handler(trans.post)
+            if post_fn is not None:
+                await _maybe_await(post_fn, *args, **kwargs)
+
+            await self.ev.emit("transition", prev_state, next_state, event)
+            if callable(self._on_transition_cb):
+                self._on_transition_cb()
+
+            if reenter and not self._stopped:
+                self._spawn_state(next_state)
+            return True
+
+        return False
+
+    async def emit_fleet(self, signal: str, **payload: Any) -> None:
+        """Broadcast a `fleet:<signal>` event to all active procedures via `ProcedureRunner`."""
+        await self.api.emit(signal, **payload)
+
+    # --- Standard built-in guards ---
+
+    def its_me(self, event: Any = None, *_: Any, **__: Any) -> bool:
+        ship_sym = (
+            event.get("ship_symbol")
+            if isinstance(event, dict)
+            else getattr(event, "ship_symbol", None)
+        )
+        return bool(ship_sym and hasattr(self, "api") and ship_sym == self.api.ship_symbol)
+
+    def here(self, event: Any = None, *_: Any, **__: Any) -> bool:
+        wp_sym = (
+            event.get("waypoint_symbol")
+            if isinstance(event, dict)
+            else getattr(event, "waypoint_symbol", None)
+        )
+        return bool(wp_sym and hasattr(self, "api") and wp_sym == self.api.waypoint_symbol)
+
+    def same_system(self, event: Any = None, *_: Any, **__: Any) -> bool:
+        sys_sym = (
+            event.get("system_symbol")
+            if isinstance(event, dict)
+            else getattr(event, "system_symbol", None)
+        )
+        return bool(sys_sym and hasattr(self, "api") and sys_sym == self.api.system_symbol)
+
+    def cargo_full(self, *_: Any, **__: Any) -> bool:
+        return cargo_free(self.api.ship) <= 0
+
+    def has_cargo(self, *_: Any, **__: Any) -> bool:
+        return int(self.api.ship.get("cargo", {}).get("units") or 0) > 0
+
+    def low_fuel(self, *_: Any, **__: Any) -> bool:
+        fuel = self.api.ship.get("fuel", {})
+        cap = int(fuel.get("capacity") or 0)
+        cur = int(fuel.get("current") or 0)
+        return cap > 0 and cur < max(1, int(cap * 0.35))
+
+    def in_transit(self, *_: Any, **__: Any) -> bool:
+        return str(self.api.ship.get("nav", {}).get("status") or "") == "IN_TRANSIT"
+
+    def on_cooldown(self, *_: Any, **__: Any) -> bool:
+        return self.api.remaining_cooldown_seconds() > 0
+
+
+class SpaceTradersFSM(YamlFSM):
+    """Generic SpaceTraders building-block states, guards, and hooks for `YamlFSM`."""
+
+    def on_attach(self) -> None:
+        self.ctx.target = None
+        self.ctx.leg = "site"
+        self.ctx.surveys = []
+        self.ctx.visited = []
+        self.ctx.cycles = 0
+        self.ctx.scans = 0
+        self.api.log(f"{self.name} attached")
+
+    @property
+    def state_label(self) -> str:
+        target = getattr(self.ctx, "target", None)
+        if self.current == "navigating" and target:
+            return f"NAV->{target}"
+        return self.current.upper()
+
+    # --- Generic guards ---
+
+    def at_target(self, *_: Any, **__: Any) -> bool:
+        target = getattr(self.ctx, "target", None)
+        return bool(target and self.api.waypoint_symbol == target)
+
+    def going_to_market(self, ev: Any = None, *_: Any, **__: Any) -> bool:
+        if ev is not None and not self.its_me(ev):
+            return False
+        return getattr(self.ctx, "leg", None) == "market"
+
+    def at_market(self, *_: Any, **__: Any) -> bool:
+        m = find_nearest_marketplace(self.api.ship, self.api.waypoints)
+        return m is not None and str(m.get("symbol") or "") == self.api.waypoint_symbol
+
+    def on_asteroid(self, *_: Any, **__: Any) -> bool:
+        wp = self.api.current_waypoint
+        return (
+            wp is not None
+            and str(wp.get("type") or "") in _ASTEROID_TYPES
+            and not is_stripped(wp)
+        )
+
+    def has_asteroid(self, *_: Any, **__: Any) -> bool:
+        return pick_best_asteroid(self.api.ship, self.api.waypoints, exclude_stripped=True) is not None
+
+    def on_gas_giant(self, *_: Any, **__: Any) -> bool:
+        wp = self.api.current_waypoint
+        return (
+            wp is not None
+            and str(wp.get("type") or "") == "GAS_GIANT"
+            and not is_stripped(wp)
+        )
+
+    def has_gas_giant(self, *_: Any, **__: Any) -> bool:
+        return any(w.get("type") == "GAS_GIANT" for w in self.api.waypoints)
+
+    def has_scout_targets(self, *_: Any, **__: Any) -> bool:
+        return len(self._scout_targets()) > 0
+
+    def single_scout_target(self, *_: Any, **__: Any) -> bool:
+        return len(self._scout_targets()) == 1
+
+    def claim_job(self, ev: Any = None, *_: Any, **__: Any) -> bool:
+        if not isinstance(ev, dict):
+            return False
+        job_id = str(ev.get("job_id") or "")
+        if not job_id:
+            return False
+        return self.api.claim_job(job_id)
+
+    # --- Generic post/pre hooks ---
+
+    def sync_transit(self, *_: Any, **__: Any) -> None:
+        self.ctx.leg = "site"
+        self.ctx.target = str(
+            self.api.ship.get("nav", {}).get("route", {}).get("destination", {}).get("symbol")
+            or self.api.waypoint_symbol
+        )
+
+    def set_market(self, *_: Any, **__: Any) -> None:
+        m = find_nearest_marketplace(self.api.ship, self.api.waypoints)
+        self.ctx.leg = "market"
+        self.ctx.target = str(m["symbol"]) if m else None
+
+    def set_current_site(self, *_: Any, **__: Any) -> None:
+        self.ctx.leg = "site"
+        self.ctx.target = self.api.waypoint_symbol
+
+    def set_best_asteroid(self, *_: Any, **__: Any) -> None:
+        site = pick_best_asteroid(self.api.ship, self.api.waypoints, exclude_stripped=True)
+        self.ctx.leg = "site"
+        self.ctx.target = str(site["symbol"]) if site else None
+
+    def set_best_gas_giant(self, *_: Any, **__: Any) -> None:
+        gas = [w for w in self.api.waypoints if w.get("type") == "GAS_GIANT"]
+        origin = self.api.current_waypoint
+        site = min(gas, key=lambda w: distance(origin, w)) if (gas and origin) else (gas[0] if gas else None)
+        self.ctx.leg = "site"
+        self.ctx.target = str(site["symbol"]) if site else None
+
+    def set_next_scout(self, *_: Any, **__: Any) -> None:
+        targets = self._scout_targets()
+        if not targets:
+            self.ctx.target = None
+            return
+        current = self.api.waypoint_symbol
+        remaining = [w for w in targets if str(w.get("symbol") or "") not in self.ctx.visited]
+        if not remaining:
+            self.ctx.visited = [current] if any(w.get("symbol") == current for w in targets) else []
+            remaining = [w for w in targets if str(w.get("symbol") or "") != current] or targets
+        origin = self.api.current_waypoint
+        next_wp = min(remaining, key=lambda w: distance(origin, w)) if origin else remaining[0]
+        self.ctx.leg = "scout"
+        self.ctx.target = str(next_wp["symbol"])
+
+    def do_clear_surveys(self, *_: Any, **__: Any) -> None:
+        self.ctx.surveys.clear()
+        self.api.log("Surveys cleared")
+
+    def reset_tour(self, *_: Any, **__: Any) -> None:
+        self.ctx.visited = []
+        self.ctx.target = None
+
+    async def replan(self, *_: Any, **__: Any) -> None:
+        await self.fire("start")
+
+    # --- Generic states ---
+
+    async def ready(self) -> str:
+        return "start"
+
+    async def navigating(self) -> str | None:
+        target = getattr(self.ctx, "target", None)
+        if not target:
+            return "no_target"
+        if self.in_transit():
+            return None
+        if self.api.waypoint_symbol == target:
+            return "arrived"
+        await navigate_with_recovery(self.api, target)
+        if not self.in_transit() and self.api.waypoint_symbol == target:
+            return "arrived"
+        return None
+
+    async def harvesting(self) -> str:
+        await ensure_in_orbit(self.api)
+        wp = self.api.current_waypoint
+        if wp is not None and str(wp.get("type") or "") == "GAS_GIANT":
+            await self.api.siphon()
+        elif has_mount(self.api.ship, "MOUNT_SURVEYOR"):
+            survey = pick_best_survey(self.ctx.surveys, self.api.waypoint_symbol, now=self.api.now)
+            if survey is None:
+                res = await self.api.survey()
+                surveys = (res or {}).get("surveys") if isinstance(res, dict) else None
+                if isinstance(surveys, list):
+                    self.ctx.surveys.extend(surveys)
+                return "done"
+            await self.api.extract_survey(survey)
+        else:
+            await self.api.extract()
+        self.ctx.cycles += 1
+        return "done"
+
+    async def selling(self) -> str:
+        await sell_cargo(self.api)
+        await refuel_if_needed(self.api)
+        self.ctx.leg = "site"
+        return "sold"
+
+    async def scanning(self) -> str:
+        current = self.api.waypoint_symbol
+        targets = self._scout_targets()
+        if any(w.get("symbol") == current for w in targets) and current not in self.ctx.visited:
+            await self.api.refresh_waypoint(current)
+            self.ctx.visited.append(current)
+            self.ctx.scans += 1
+            self.api.log(f"Updated intel at {current}")
+        return "scanned"
+
+    async def watching(self) -> str:
+        await self.api.sleep(60.0)
+        target = getattr(self.ctx, "target", None) or self.api.waypoint_symbol
+        if target:
+            await self.api.refresh_waypoint(target)
+            self.ctx.scans += 1
+            self.api.log(f"Refreshed intel at {target}")
+        return "refresh"
+
+    def _scout_targets(self) -> list[dict[str, Any]]:
+        scout_traits = {"MARKETPLACE", "SHIPYARD"}
+        return [
+            w
+            for w in self.api.waypoints
+            if any(
+                isinstance(t, dict) and str(t.get("symbol") or "") in scout_traits
+                for t in w.get("traits", [])
+            )
+        ]

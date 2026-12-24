@@ -3,21 +3,26 @@
 from __future__ import annotations
 
 import asyncio
+from collections import deque
 import contextlib
 import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
 from forktraders_tui.events import (
+    AgentUpdated,
     ApiErrorEvent,
+    ContractUpdated,
     CooldownReady,
     EventBus,
     LogMessage,
+    MarketUpdated,
     ProcedureStateChanged,
     ShipArrived,
     ShipUpdated,
+    ShipyardUpdated,
     TuiEvent,
 )
 
@@ -26,7 +31,27 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-_ROUTED_EVENTS = (ShipArrived, CooldownReady, ShipUpdated, ApiErrorEvent)
+_ROUTED_EVENTS = (
+    ShipArrived,
+    CooldownReady,
+    ShipUpdated,
+    MarketUpdated,
+    ShipyardUpdated,
+    ContractUpdated,
+    AgentUpdated,
+    ApiErrorEvent,
+)
+
+_TUI_EVENT_NAMES: tuple[tuple[type[Any], str], ...] = (
+    (ShipArrived, "arrived"),
+    (CooldownReady, "cooldown_ready"),
+    (ShipUpdated, "ship_updated"),
+    (MarketUpdated, "market_updated"),
+    (ShipyardUpdated, "shipyard_updated"),
+    (ContractUpdated, "contract_updated"),
+    (AgentUpdated, "agent_updated"),
+    (ApiErrorEvent, "api_error"),
+)
 
 
 class ProcedureContext:
@@ -39,12 +64,19 @@ class ProcedureContext:
         event_bus: EventBus,
         *,
         params: dict[str, Any] | None = None,
+        signal_emitter: Callable[..., Awaitable[None]] | None = None,
+        job_claimer: Callable[[str, str], bool] | None = None,
+        job_releaser: Callable[[str, str], None] | None = None,
     ) -> None:
         self.ship_symbol = ship_symbol
         self._store = store
         self._event_bus = event_bus
         self.params: dict[str, Any] = dict(params) if params else {}
         self._scheduled_tasks: set[asyncio.Task[None]] = set()
+        self._signal_emitter = signal_emitter
+        self._job_claimer = job_claimer
+        self._job_releaser = job_releaser
+        self.logs: deque[tuple[str, str, str]] = deque(maxlen=60)
 
     @property
     def ship(self) -> dict[str, Any]:
@@ -90,9 +122,47 @@ class ProcedureContext:
         return self._store.contracts
 
     @property
+    def waypoint_symbol(self) -> str:
+        """Current waypoint symbol of the bound ship."""
+        return str(self.ship.get("nav", {}).get("waypointSymbol") or "")
+
+    @property
+    def system_symbol(self) -> str:
+        """Current system symbol of the bound ship."""
+        return str(self.ship.get("nav", {}).get("systemSymbol") or "")
+
+    @property
+    def current_waypoint(self) -> dict[str, Any] | None:
+        """Current waypoint dict for the bound ship, if cached."""
+        wp_sym = self.waypoint_symbol
+        if not wp_sym:
+            return None
+        return next((w for w in self.waypoints if w.get("symbol") == wp_sym), None)
+
+    @property
     def now(self) -> datetime:
         """Current UTC datetime from the store clock."""
         return self._store.now()
+
+    async def sleep(self, seconds: float) -> None:
+        """Sleep asynchronously for `seconds` (cancellable on stop/transition)."""
+        await asyncio.sleep(max(0.0, seconds))
+
+    async def emit(self, signal: str, **payload: Any) -> None:
+        """Broadcast a `fleet:<signal>` event to other active procedures."""
+        if self._signal_emitter is not None:
+            await self._signal_emitter(signal, source_ship=self.ship_symbol, **payload)
+
+    def claim_job(self, job_id: str) -> bool:
+        """Atomically claim `job_id` for this ship (returns False if already claimed)."""
+        if self._job_claimer is None:
+            return True
+        return self._job_claimer(job_id, self.ship_symbol)
+
+    def release_job(self, job_id: str) -> None:
+        """Release a previously claimed `job_id`."""
+        if self._job_releaser is not None:
+            self._job_releaser(job_id, self.ship_symbol)
 
     def remaining_transit_seconds(self) -> int:
         """Return remaining transit seconds for the bound ship."""
@@ -138,6 +208,8 @@ class ProcedureContext:
 
     def log(self, message: str, *, level: str = "INFO") -> None:
         """Append a procedure log line and publish a `LogMessage` event."""
+        ts = datetime.now(UTC).strftime("%H:%M:%S")
+        self.logs.append((ts, level, message))
         formatted = f"[{self.ship_symbol}] {message}"
         self._store.append_log(formatted)
         event = LogMessage(
@@ -328,6 +400,7 @@ class ProcedureRunner:
         self._store = store
         self._event_bus = event_bus
         self._entries: dict[str, _ProcedureEntry] = {}
+        self._claimed_jobs: dict[str, str] = {}
         self._unsubscribers = [
             event_bus.subscribe(event_type, self._on_bus_event)
             for event_type in _ROUTED_EVENTS
@@ -357,6 +430,52 @@ class ProcedureRunner:
             return (entry.procedure.name, f"PAUSED ({entry.procedure.state_label})", False)
         return (entry.procedure.name, entry.procedure.state_label, True)
 
+    def get_logs(self, ship_symbol: str) -> list[tuple[str, str, str]]:
+        """Return recent `(timestamp, level, message)` log entries for `ship_symbol`."""
+        entry = self._entries.get(ship_symbol)
+        return list(entry.context.logs) if entry is not None else []
+
+    def _claim_job(self, job_id: str, ship_symbol: str) -> bool:
+        owner = self._claimed_jobs.get(job_id)
+        if owner is None or owner == ship_symbol:
+            self._claimed_jobs[job_id] = ship_symbol
+            return True
+        return False
+
+    def _release_job(self, job_id: str, ship_symbol: str) -> None:
+        if self._claimed_jobs.get(job_id) == ship_symbol:
+            self._claimed_jobs.pop(job_id, None)
+
+    def _release_all_jobs_for(self, ship_symbol: str) -> None:
+        for job_id, owner in list(self._claimed_jobs.items()):
+            if owner == ship_symbol:
+                self._claimed_jobs.pop(job_id, None)
+
+    async def fire_ui_event(self, ship_symbol: str, event_name: str) -> bool:
+        """Trigger a UI-exposed transition on a `YamlFSM` attached to `ship_symbol`."""
+        entry = self._entries.get(ship_symbol)
+        if entry is None or not hasattr(entry.procedure, "fire"):
+            return False
+        if entry.paused:
+            entry.paused = False
+        fired = await entry.procedure.fire(event_name)  # type: ignore[attr-defined]
+        await self._emit_state(entry, active=not entry.paused)
+        return bool(fired)
+
+    async def broadcast_signal(
+        self, signal: str, *, source_ship: str, **payload: Any
+    ) -> None:
+        """Deliver a `fleet:<signal>` event to all `YamlFSM` procedures listening for it."""
+        fleet_event = f"fleet:{signal}"
+        data = {"signal": signal, "ship_symbol": source_ship, **payload}
+        for entry in list(self._entries.values()):
+            if entry.paused:
+                continue
+            declared = getattr(entry.procedure, "declared_events", None)
+            if callable(declared) and fleet_event in declared():
+                await entry.procedure.fire(fleet_event, data)  # type: ignore[attr-defined]
+                await self._maybe_emit_state_change(entry)
+
     async def attach(
         self,
         ship_symbol: str,
@@ -368,7 +487,15 @@ class ProcedureRunner:
         if ship_symbol in self._entries:
             await self.detach(ship_symbol)
 
-        ctx = ProcedureContext(ship_symbol, self._store, self._event_bus, params=params)
+        ctx = ProcedureContext(
+            ship_symbol,
+            self._store,
+            self._event_bus,
+            params=params,
+            signal_emitter=self.broadcast_signal,
+            job_claimer=self._claim_job,
+            job_releaser=self._release_job,
+        )
         queue: asyncio.Queue[TuiEvent] = asyncio.Queue()
         entry = _ProcedureEntry(
             ship_symbol=ship_symbol,
@@ -379,6 +506,16 @@ class ProcedureRunner:
             paused=False,
             last_state_label=procedure.state_label,
         )
+        if hasattr(procedure, "_on_transition_cb"):
+            def _notify_transition() -> None:
+                try:
+                    asyncio.get_running_loop().create_task(
+                        self._emit_state(entry, active=not entry.paused)
+                    )
+                except RuntimeError:
+                    pass
+
+            procedure._on_transition_cb = _notify_transition
         self._entries[ship_symbol] = entry
         await self._emit_state(entry, active=True)
 
@@ -389,6 +526,7 @@ class ProcedureRunner:
             return
 
         entry.context.cancel_scheduled()
+        self._release_all_jobs_for(ship_symbol)
         entry.task.cancel()
         with contextlib.suppress(asyncio.CancelledError):
             await entry.task
@@ -414,6 +552,7 @@ class ProcedureRunner:
             return
         entry.paused = True
         entry.context.cancel_scheduled()
+        self._release_all_jobs_for(ship_symbol)
         await self._event_bus.publish(
             ProcedureStateChanged(
                 ship_symbol=ship_symbol,
@@ -440,13 +579,21 @@ class ProcedureRunner:
             await self.detach(ship_symbol)
 
     def _on_bus_event(self, event: TuiEvent) -> None:
+        tui_name = next(
+            (name for etype, name in _TUI_EVENT_NAMES if isinstance(event, etype)),
+            None,
+        )
         ship_symbol = getattr(event, "ship_symbol", None)
-        if not isinstance(ship_symbol, str) or not ship_symbol:
-            return
-        entry = self._entries.get(ship_symbol)
-        if entry is None or entry.paused:
-            return
-        entry.queue.put_nowait(event)
+        for entry in list(self._entries.values()):
+            if entry.paused:
+                continue
+            declared = getattr(entry.procedure, "declared_events", None)
+            if callable(declared):
+                if tui_name and tui_name in declared():
+                    entry.queue.put_nowait(event)
+                continue
+            if isinstance(ship_symbol, str) and ship_symbol == entry.ship_symbol:
+                entry.queue.put_nowait(event)
 
     async def _run_loop(self, ship_symbol: str) -> None:
         # Yield once so self._entries[ship_symbol] is populated before on_start runs.

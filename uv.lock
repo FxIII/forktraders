@@ -365,6 +365,7 @@ source = { editable = "clients/tui" }
 dependencies = [
     { name = "httpx" },
     { name = "python-socketio", extra = ["asyncio-client"] },
+    { name = "pyyaml" },
     { name = "textual" },
 ]
 
@@ -372,6 +373,7 @@ dependencies = [
 requires-dist = [
     { name = "httpx", specifier = ">=0.28.0" },
     { name = "python-socketio", extras = ["asyncio-client"], specifier = ">=5.12.0" },
+    { name = "pyyaml", specifier = ">=6.0" },
     { name = "textual", specifier = ">=1.0.0" },
 ]
 

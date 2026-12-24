@@ -33,6 +33,8 @@ from forktraders_tui.events import (
     TuiEvent,
 )
 from forktraders_tui.procedures.builtins import create_builtin_procedure
+from forktraders_tui.procedures.fsm import YamlFSM
+from forktraders_tui.procedures.fsm import YamlFSM
 from forktraders_tui.procedures.loader import ProcedureLoadError, load_procedure_from_file
 from forktraders_tui.procedures.protocol import ProcedureRunner
 from forktraders_tui.store import StateStore
@@ -42,6 +44,7 @@ from forktraders_tui.ui.modals.flight_mode_modal import FlightModeModal
 from forktraders_tui.ui.modals.jump_warp_modal import JumpWarpModal
 from forktraders_tui.ui.modals.login_modal import LoginModal
 from forktraders_tui.ui.modals.procedure_modal import ProcedureModal
+from forktraders_tui.ui.widgets.auto_view import AutoView
 from forktraders_tui.ui.widgets.comms_log import CommsLog
 from forktraders_tui.ui.widgets.contract_view import ContractView
 from forktraders_tui.ui.widgets.fleet_roster import FleetRoster
@@ -56,6 +59,7 @@ _TAB_BUTTONS: tuple[tuple[str, str, str], ...] = (
     ("market-view", "tab-market", "[2] MARKET & CARGO"),
     ("contract-view", "tab-contracts", "[3] CONTRACTS"),
     ("shipyard-view", "tab-shipyard", "[4] SHIPYARD & FIT"),
+    ("auto-view", "tab-auto", "[5] AUTO"),
 )
 
 _TAB_IDS_BY_BUTTON: dict[str, str] = {btn_id: tab_id for tab_id, btn_id, _ in _TAB_BUTTONS}
@@ -65,6 +69,7 @@ _TAB_KEYS: dict[str, str] = {
     "2": "market-view",
     "3": "contract-view",
     "4": "shipyard-view",
+    "5": "auto-view",
 }
 
 _HINT_LETTERS = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
@@ -74,10 +79,11 @@ _AUTO_SELECT_SINGLE_VERBS = frozenset(
 )
 
 _IDLE_BAR_HINTS: dict[str, str] = {
-    "ops-view": "IDLE [OPS] | [n] Nav  [o] Orbit  [d] Dock  [e] Extract  [y] Survey  [m] Mode  [f] Fleet  [Space] Pag  [1-4] Tab",
+    "ops-view": "IDLE [OPS] | [n] Nav  [o] Orbit  [d] Dock  [e] Extract  [y] Survey  [m] Mode  [f] Fleet  [Space] Pag  [1-5] Tab",
     "market-view": "IDLE [MARKET] | [b] Buy  [s] Sell  [t] Transfer  [j] Jettison  [v/V] Mkt  [f] Fleet  [Space] Pag",
     "contract-view": "IDLE [CONTRACTS] | [g] Negotiate  [v] Accept  [l] Deliver  [h] Fulfill  [u] Supply  [f] Fleet  [Space] Pag",
     "shipyard-view": "IDLE [SHIPYARD] | [b] Buy  [h] Repair  [v] Quotes  [X] Scrap  [i] Install  [u] Remove  [f] Fleet",
+    "auto-view": "IDLE [AUTO] | [a] Attach/Edit  [D] Detach  [f] Fleet  + active FSM keys",
 }
 
 _COMMS_EVENT_TYPES = (
@@ -122,6 +128,7 @@ class ForkTradersTuiApp(App[None]):
         Binding("2", "switch_tab('market-view')", "Market"),
         Binding("3", "switch_tab('contract-view')", "Contracts"),
         Binding("4", "switch_tab('shipyard-view')", "Shipyard"),
+        Binding("5", "switch_tab('auto-view')", "Auto"),
         Binding("ctrl+r", "refresh_all", "Refresh"),
         Binding("q", "quit", "Quit"),
         Binding("[", "cycle_ship(-1)", "Prev Ship", show=False),
@@ -223,6 +230,7 @@ class ForkTradersTuiApp(App[None]):
                 yield MarketView(id="market-view")
                 yield ContractView(id="contract-view")
                 yield ShipyardView(id="shipyard-view")
+                yield AutoView(id="auto-view")
         yield CommsLog(id="comms-log")
         yield Static(_IDLE_BAR_HINTS["ops-view"], id="command-bar", markup=False)
         yield Footer()
@@ -545,6 +553,16 @@ class ForkTradersTuiApp(App[None]):
                     repair_quote=repair_quote,
                     scrap_quote=scrap_quote,
                 )
+            elif self._active_tab == "auto-view":
+                proc = self.procedure_runner.get_procedure(ship_sym) if ship_sym else None
+                paused = self.procedure_runner.is_paused(ship_sym) if ship_sym else False
+                logs = self.procedure_runner.get_logs(ship_sym) if ship_sym else []
+                base.query_one("#auto-view", AutoView).update(
+                    ship,
+                    proc,
+                    paused=paused,
+                    logs=logs,
+                )
         except NoMatches:
             return
 
@@ -642,6 +660,7 @@ class ForkTradersTuiApp(App[None]):
             ("#market-view", MarketView),
             ("#contract-view", ContractView),
             ("#shipyard-view", ShipyardView),
+            ("#auto-view", AutoView),
         ):
             try:
                 base.query_one(selector, widget_cls).clear_hints()
@@ -966,6 +985,35 @@ class ForkTradersTuiApp(App[None]):
                 return
             event.prevent_default()
             event.stop()
+            return
+
+        if self._active_tab == "auto-view":
+            ship_sym = self.store.selected_ship_symbol or ""
+            if char == "a" or key == "a":
+                self.action_bridge_cmd("procedure")
+                event.prevent_default()
+                event.stop()
+                return
+            if char == "D" or key in ("D", "shift+d"):
+                if ship_sym:
+                    self.run_worker(self._detach_procedure_for_ship(ship_sym))
+                event.prevent_default()
+                event.stop()
+                return
+            if char == "E" or key in ("E", "shift+e"):
+                self.action_bridge_cmd("procedure")
+                event.prevent_default()
+                event.stop()
+                return
+            proc = self.procedure_runner.get_procedure(ship_sym) if ship_sym else None
+            if isinstance(proc, YamlFSM):
+                pressed = char or key
+                for action in proc.ui_transitions():
+                    if action.key and pressed == action.key:
+                        self.run_worker(self._trigger_auto_transition(ship_sym, action.event))
+                        event.prevent_default()
+                        event.stop()
+                        return
             return
 
     # --- Chord starters ---
@@ -1787,6 +1835,34 @@ class ForkTradersTuiApp(App[None]):
         elif action == "resume":
             await self.procedure_runner.resume(ship_symbol)
 
+        self._refresh_all_views()
+
+    # ------------------------------------------------------------------
+    # AutoView messages
+    # ------------------------------------------------------------------
+
+    def on_auto_view_trigger_transition(self, message: AutoView.TriggerTransition) -> None:
+        ship_sym = self.store.selected_ship_symbol
+        if ship_sym:
+            self.run_worker(self._trigger_auto_transition(ship_sym, message.event_name))
+
+    def on_auto_view_attach_requested(self, _: AutoView.AttachRequested) -> None:
+        self.action_bridge_cmd("procedure")
+
+    def on_auto_view_edit_requested(self, _: AutoView.EditRequested) -> None:
+        self.action_bridge_cmd("procedure")
+
+    def on_auto_view_detach_requested(self, _: AutoView.DetachRequested) -> None:
+        ship_sym = self.store.selected_ship_symbol
+        if ship_sym:
+            self.run_worker(self._detach_procedure_for_ship(ship_sym))
+
+    async def _trigger_auto_transition(self, ship_symbol: str, event_name: str) -> None:
+        await self.procedure_runner.fire_ui_event(ship_symbol, event_name)
+        self._refresh_all_views()
+
+    async def _detach_procedure_for_ship(self, ship_symbol: str) -> None:
+        await self.procedure_runner.detach(ship_symbol)
         self._refresh_all_views()
 
     # ------------------------------------------------------------------

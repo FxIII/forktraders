@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import json
 import math
+import os
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 from forktraders_tui.client import ApiError, SocketIOClient, SpaceTradersClient
@@ -62,11 +65,13 @@ class StateStore:
         socket_client: SocketIOClient | None = None,
         *,
         clock: Callable[[], datetime] | None = None,
+        cache_path: Path | None = None,
     ) -> None:
         self.client = client
         self.event_bus = event_bus
         self.socket_client = socket_client
         self._clock: Callable[[], datetime] = clock if clock is not None else _utc_now
+        self.cache_path: Path | None = cache_path
 
         self.agent: dict[str, Any] = {}
         self.ships: dict[str, dict[str, Any]] = {}
@@ -82,6 +87,58 @@ class StateStore:
 
         self._arrived_notified: dict[str, str] = {}
         self._cooldown_notified: dict[str, str] = {}
+        self._cache_loaded: bool = False
+
+    def load_cache(self) -> bool:
+        """Load persisted waypoints/markets/shipyards/constructions from `cache_path`."""
+        if self.cache_path is None or not self.cache_path.is_file():
+            return False
+        try:
+            payload = json.loads(self.cache_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return False
+        if not isinstance(payload, dict):
+            return False
+
+        cached_hq = payload.get("headquarters")
+        current_hq = self.agent.get("headquarters")
+        if (
+            isinstance(cached_hq, str)
+            and cached_hq
+            and isinstance(current_hq, str)
+            and current_hq
+            and cached_hq != current_hq
+        ):
+            return False
+
+        for attr in ("waypoints", "markets", "shipyards", "constructions"):
+            section = payload.get(attr)
+            if isinstance(section, dict):
+                target = getattr(self, attr)
+                for key, val in section.items():
+                    if key not in target:
+                        target[key] = val
+        self._cache_loaded = True
+        return True
+
+    def save_cache(self) -> None:
+        """Persist discovered waypoints/markets/shipyards/constructions to `cache_path`."""
+        if self.cache_path is None:
+            return
+        payload = {
+            "headquarters": self.agent.get("headquarters") or "",
+            "waypoints": self.waypoints,
+            "markets": self.markets,
+            "shipyards": self.shipyards,
+            "constructions": self.constructions,
+        }
+        try:
+            self.cache_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp_path = self.cache_path.with_suffix(".tmp")
+            tmp_path.write_text(json.dumps(payload), encoding="utf-8")
+            os.replace(tmp_path, self.cache_path)
+        except OSError:
+            pass
 
     def now(self) -> datetime:
         """Return the current UTC datetime from the configured clock."""
@@ -103,6 +160,9 @@ class StateStore:
         if isinstance(agent, dict):
             self.agent = agent
             await self.event_bus.publish(AgentUpdated(agent=agent))
+
+        if not self._cache_loaded:
+            self.load_cache()
 
         ships = await self._call_api(None, self.client.get_my_ships())
         if isinstance(ships, list):
@@ -153,6 +213,7 @@ class StateStore:
         waypoints = await self._call_api(None, self.client.get_waypoints(system_symbol))
         if isinstance(waypoints, list):
             self.waypoints[system_symbol] = waypoints
+            self.save_cache()
 
     async def refresh_waypoint_details(self, system_symbol: str, waypoint_symbol: str) -> None:
         """Fetch market, shipyard, and/or construction details for a waypoint."""
@@ -168,7 +229,15 @@ class StateStore:
             try:
                 market = await self.client.get_market(system_symbol, waypoint_symbol)
                 if isinstance(market, dict):
+                    prev_market = self.markets.get(waypoint_symbol)
+                    if (
+                        not market.get("tradeGoods")
+                        and isinstance(prev_market, dict)
+                        and prev_market.get("tradeGoods")
+                    ):
+                        market = {**market, "tradeGoods": prev_market["tradeGoods"]}
                     self.markets[waypoint_symbol] = market
+                    self.save_cache()
                     await self.event_bus.publish(
                         MarketUpdated(
                             system_symbol=system_symbol,
@@ -183,7 +252,15 @@ class StateStore:
             try:
                 shipyard = await self.client.get_shipyard(system_symbol, waypoint_symbol)
                 if isinstance(shipyard, dict):
+                    prev_shipyard = self.shipyards.get(waypoint_symbol)
+                    if (
+                        not shipyard.get("ships")
+                        and isinstance(prev_shipyard, dict)
+                        and prev_shipyard.get("ships")
+                    ):
+                        shipyard = {**shipyard, "ships": prev_shipyard["ships"]}
                     self.shipyards[waypoint_symbol] = shipyard
+                    self.save_cache()
                     await self.event_bus.publish(
                         ShipyardUpdated(
                             system_symbol=system_symbol,
@@ -199,6 +276,7 @@ class StateStore:
                 construction = await self.client.get_construction(system_symbol, waypoint_symbol)
                 if isinstance(construction, dict):
                     self.constructions[waypoint_symbol] = construction
+                    self.save_cache()
             except ApiError:
                 pass
 

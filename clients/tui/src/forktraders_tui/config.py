@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -151,3 +153,11 @@ class ProfileStore:
             self.path.unlink()
         except FileNotFoundError:
             pass
+
+
+def default_cache_path(profile: TuiProfile) -> Path:
+    """Return the per-profile intel cache JSON path under `~/.config/forktraders-tui/cache/`."""
+    raw_name = profile.name or profile.agent_symbol or DEFAULT_PROFILE_NAME
+    safe_name = re.sub(r"[^a-zA-Z0-9_-]+", "_", raw_name).strip("_") or DEFAULT_PROFILE_NAME
+    url_hash = hashlib.sha256((_normalize_url(profile.base_url) or DEFAULT_BASE_URL).encode()).hexdigest()[:8]
+    return DEFAULT_PROFILE_PATH.parent / "cache" / f"{safe_name}_{url_hash}.json"

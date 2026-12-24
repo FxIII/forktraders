@@ -13,6 +13,8 @@ from textual.containers import Horizontal, Vertical
 from textual.message import Message
 from textual.widgets import Button, DataTable, Static
 
+from forktraders_tui.ui.widgets.paged_table import PagedDataTable, apply_page_boundary
+
 HINT_LETTERS = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
 
 
@@ -25,6 +27,10 @@ def _hint_cell(letter: str | None, *, active: bool = False) -> Text:
 
 def _with_page(title: str, page: int, total_pages: int) -> str:
     return f"{title} ({page + 1}/{total_pages})" if total_pages > 1 else title
+
+
+def _short_wp(sym: str) -> str:
+    return sym.rsplit("-", 1)[-1] if "-" in sym else sym
 
 
 class MarketView(Vertical):
@@ -161,6 +167,10 @@ class MarketView(Vertical):
         self._market: dict[str, Any] | None = None
         self._waypoint_symbol: str | None = None
         self._has_ship_present: bool | None = None
+        self._distance_units: int | None = None
+        self._has_trade_goods: bool = False
+        self._known_markets: dict[str, dict[str, Any]] = {}
+        self._system_waypoints: list[dict[str, Any]] = []
         self._cargo_items: list[dict[str, Any]] = []
         self._visible_cargo_items: list[dict[str, Any]] = []
         self._market_goods: list[dict[str, Any]] = []
@@ -177,7 +187,7 @@ class MarketView(Vertical):
     def compose(self) -> ComposeResult:
         with Vertical(classes="section-panel", id="cargo-panel"):
             yield Static("SHIP CARGO // NO SHIP SELECTED", classes="section-title", id="cargo-header")
-            yield DataTable(id="cargo-table", cursor_type="row")
+            yield PagedDataTable(id="cargo-table", cursor_type="row")
             with Horizontal(classes="action-bar", id="cargo-actions"):
                 yield Button("[b u #ffb000]S[/]ell", id="btn-sell", variant="primary", disabled=True)
                 yield Button("[b u #ffb000]T[/]ransfer", id="btn-transfer", disabled=True)
@@ -186,14 +196,14 @@ class MarketView(Vertical):
         with Vertical(classes="section-panel", id="market-panel"):
             yield Static("WAYPOINT MARKET // NONE", classes="section-title", id="market-header")
             yield Static("", id="market-fog-notice", classes="hidden")
-            yield DataTable(id="market-table", cursor_type="row")
+            yield PagedDataTable(id="market-table", cursor_type="row")
             with Horizontal(classes="action-bar", id="market-actions"):
                 yield Button("[b u #ffb000]B[/]uy", id="btn-buy", variant="success", disabled=True)
 
     def on_mount(self) -> None:
         cargo_table = self.query_one("#cargo-table", DataTable)
         cargo_table.add_column("", width=2, key="_hint")
-        cargo_table.add_columns("SYMBOL", "UNITS", "NAME")
+        cargo_table.add_columns("SYMBOL", "UNITS", "NAME", "BUYERS")
 
         market_table = self.query_one("#market-table", DataTable)
         market_table.add_column("", width=2, key="_hint")
@@ -217,8 +227,7 @@ class MarketView(Vertical):
         page_size = self._effective_page_size("#market-table")
         return max(1, math.ceil(len(self._market_goods) / page_size))
 
-    def next_page(self, target: str | None = None) -> tuple[int, int]:
-        """Advance to the next page for `'cargo'` or `'market'` (wrapping to page 1)."""
+    def _resolve_page_target(self, target: str | None = None) -> str:
         resolved = target if target in ("cargo", "market") else None
         if resolved is None and self._active_hint_target in ("cargo", "market"):
             resolved = self._active_hint_target
@@ -234,18 +243,40 @@ class MarketView(Vertical):
                 resolved = "cargo"
             else:
                 resolved = "market"
+        return resolved
 
+    def _step_page(self, delta: int, target: str | None = None) -> tuple[int, int]:
+        resolved = self._resolve_page_target(target)
         total_pages = self._total_pages(resolved)
         if resolved == "cargo":
-            self._cargo_page = (self._cargo_page + 1) % total_pages
+            self._cargo_page = (self._cargo_page + delta) % total_pages
             current = self._cargo_page + 1
         else:
-            self._market_page = (self._market_page + 1) % total_pages
+            self._market_page = (self._market_page + delta) % total_pages
             current = self._market_page + 1
 
         if self.is_mounted:
             self._render_state()
         return (current, total_pages)
+
+    def next_page(self, target: str | None = None) -> tuple[int, int]:
+        """Advance to the next page for `'cargo'` or `'market'` (wrapping to page 1)."""
+        return self._step_page(1, target)
+
+    def prev_page(self, target: str | None = None) -> tuple[int, int]:
+        """Go to the previous page for `'cargo'` or `'market'` (wrapping to the last page)."""
+        return self._step_page(-1, target)
+
+    def on_paged_data_table_page_boundary(self, event: PagedDataTable.PageBoundary) -> None:
+        table_targets = {"cargo-table": "cargo", "market-table": "market"}
+        target = table_targets.get(event.table.id or "")
+        if target is None:
+            return
+        apply_page_boundary(
+            event,
+            self._total_pages(target),
+            lambda delta: self._step_page(delta, target),
+        )
 
     def set_hints(
         self,
@@ -319,12 +350,20 @@ class MarketView(Vertical):
         *,
         waypoint_symbol: str | None = None,
         has_ship_present: bool | None = None,
+        distance_units: int | None = None,
+        known_markets: dict[str, dict[str, Any]] | None = None,
+        system_waypoints: list[dict[str, Any]] | None = None,
     ) -> None:
         """Refresh cargo and market tables from current ship and waypoint market data."""
         self._ship = ship
         self._market = market
         self._waypoint_symbol = waypoint_symbol
         self._has_ship_present = has_ship_present
+        self._distance_units = distance_units
+        if known_markets is not None:
+            self._known_markets = known_markets
+        if system_waypoints is not None:
+            self._system_waypoints = system_waypoints
         self._sync_data()
         if self.is_mounted:
             self._render_state()
@@ -367,11 +406,12 @@ class MarketView(Vertical):
             present = self._has_ship_present
         else:
             present = bool(trade_goods) or ship_at_market
+        self._has_trade_goods = bool(trade_goods)
         self._live_market = bool(present and trade_goods)
 
         if market is None:
             return
-        if not present or not trade_goods:
+        if not trade_goods:
             for kind, field_name in (
                 ("EXPORT", "exports"),
                 ("IMPORT", "imports"),
@@ -461,6 +501,7 @@ class MarketView(Vertical):
                     sym,
                     str(item.get("units", 0)),
                     str(item.get("name") or sym),
+                    self._buyers_for_good(sym, ship_wp),
                     key=sym,
                 )
             if cargo_table.row_count > 0:
@@ -488,19 +529,25 @@ class MarketView(Vertical):
             for idx, key in enumerate(self._market_keys)
             if idx < len(HINT_LETTERS)
         }
+        dist_note = (
+            f" · {self._distance_units}u"
+            if (self._distance_units is not None and not ship_at_market)
+            else ""
+        )
+
         with market_table.prevent(DataTable.RowHighlighted, DataTable.RowSelected):
             market_table.clear()
             if market is None:
-                market_header.update(f"WAYPOINT MARKET // {wp_label} [NO MARKET DATA]")
+                market_header.update(f"WAYPOINT MARKET // {wp_label}{dist_note}")
                 fog_notice.update(
                     f"FOG OF WAR: No market telemetry available for {wp_label}. "
                     "Move a ship to a MARKETPLACE waypoint to inspect live prices."
                 )
                 fog_notice.remove_class("hidden")
-            elif not self._live_market:
+            elif not self._has_trade_goods:
                 market_header.update(
                     _with_page(
-                        f"WAYPOINT MARKET // {wp_label} [FOG OF WAR]",
+                        f"WAYPOINT MARKET // {wp_label}{dist_note}",
                         self._market_page,
                         market_total_pages,
                     )
@@ -528,9 +575,10 @@ class MarketView(Vertical):
                         key=key,
                     )
             else:
+                badge = "LIVE" if self._live_market else f"CACHED{dist_note}"
                 market_header.update(
                     _with_page(
-                        f"WAYPOINT MARKET // {wp_label} [LIVE]",
+                        f"WAYPOINT MARKET // {wp_label} [{badge}]",
                         self._market_page,
                         market_total_pages,
                     )
@@ -567,6 +615,63 @@ class MarketView(Vertical):
             can_trade and bool(self._market_goods) and cargo_free > 0
         )
         self.query_one("#btn-sell", Button).disabled = not (can_trade and has_cargo)
+
+    def _buyers_for_good(self, good_symbol: str, ship_wp: str) -> str:
+        if not good_symbol or not self._known_markets:
+            return "-"
+        wp_by_sym = {
+            str(w.get("symbol") or ""): w
+            for w in self._system_waypoints
+            if isinstance(w, dict) and w.get("symbol")
+        }
+        origin = wp_by_sym.get(ship_wp)
+        sys_prefix = (
+            f"{ship_wp.split('-')[0]}-{ship_wp.split('-')[1]}-"
+            if ship_wp.count("-") >= 2
+            else ""
+        )
+
+        matches: list[tuple[float, str, int | None]] = []
+        for m_wp, market in self._known_markets.items():
+            if not isinstance(market, dict):
+                continue
+            if sys_prefix and not m_wp.startswith(sys_prefix):
+                continue
+            buys = any(
+                isinstance(e, dict) and e.get("symbol") == good_symbol
+                for field in ("imports", "exchange")
+                for e in market.get(field, [])
+            )
+            if not buys:
+                buys = any(
+                    isinstance(g, dict)
+                    and g.get("symbol") == good_symbol
+                    and str(g.get("type") or "") in ("IMPORT", "EXCHANGE")
+                    for g in market.get("tradeGoods", [])
+                )
+            if not buys:
+                continue
+            target_wp = wp_by_sym.get(m_wp)
+            if origin is not None and target_wp is not None:
+                dist = round(
+                    math.hypot(
+                        float(target_wp.get("x", 0)) - float(origin.get("x", 0)),
+                        float(target_wp.get("y", 0)) - float(origin.get("y", 0)),
+                    )
+                )
+                matches.append((float(dist), m_wp, dist))
+            else:
+                matches.append((float("inf"), m_wp, None))
+
+        if not matches:
+            return "-"
+        matches.sort(key=lambda entry: (entry[0], entry[1]))
+        parts = [
+            f"{_short_wp(m_wp)}({dist})" if dist is not None else _short_wp(m_wp)
+            for _, m_wp, dist in matches[:5]
+        ]
+        extra = len(matches) - 5
+        return ", ".join(parts) + (f" +{extra}" if extra > 0 else "")
 
     def _selected_cargo_item(self) -> dict[str, Any] | None:
         if not self._cargo_items:

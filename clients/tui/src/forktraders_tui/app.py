@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 from collections.abc import Callable
+import math
 from typing import Any
 
 from textual import events
@@ -15,7 +16,7 @@ from textual.screen import Screen
 from textual.widgets import Button, ContentSwitcher, DataTable, Footer, Input, Static
 
 from forktraders_tui.client import ApiError, SocketIOClient, SpaceTradersClient
-from forktraders_tui.config import ProfileStore, TuiProfile
+from forktraders_tui.config import ProfileStore, TuiProfile, default_cache_path
 from forktraders_tui.events import (
     AgentUpdated,
     ApiErrorEvent,
@@ -31,6 +32,7 @@ from forktraders_tui.events import (
     SocketDeparture,
     TuiEvent,
 )
+from forktraders_tui.procedures.builtins import create_builtin_procedure
 from forktraders_tui.procedures.loader import ProcedureLoadError, load_procedure_from_file
 from forktraders_tui.procedures.protocol import ProcedureRunner
 from forktraders_tui.store import StateStore
@@ -73,7 +75,7 @@ _AUTO_SELECT_SINGLE_VERBS = frozenset(
 
 _IDLE_BAR_HINTS: dict[str, str] = {
     "ops-view": "IDLE [OPS] | [n] Nav  [o] Orbit  [d] Dock  [e] Extract  [y] Survey  [m] Mode  [f] Fleet  [Space] Pag  [1-4] Tab",
-    "market-view": "IDLE [MARKET] | [b] Buy  [s] Sell  [t] Transfer  [j] Jettison  [f] Fleet  [Space] Pag",
+    "market-view": "IDLE [MARKET] | [b] Buy  [s] Sell  [t] Transfer  [j] Jettison  [v/V] Mkt  [f] Fleet  [Space] Pag",
     "contract-view": "IDLE [CONTRACTS] | [g] Negotiate  [v] Accept  [l] Deliver  [h] Fulfill  [u] Supply  [f] Fleet  [Space] Pag",
     "shipyard-view": "IDLE [SHIPYARD] | [b] Buy  [h] Repair  [v] Quotes  [X] Scrap  [i] Install  [u] Remove  [f] Fleet",
 }
@@ -183,6 +185,7 @@ class ForkTradersTuiApp(App[None]):
             self.client,
             self.event_bus,
             socket_client=self.socket_client,
+            cache_path=default_cache_path(self.profile),
         )
         self.procedure_runner = procedure_runner or ProcedureRunner(self.store, self.event_bus)
 
@@ -191,6 +194,8 @@ class ForkTradersTuiApp(App[None]):
         self._scrap_quotes: dict[str, dict[str, Any]] = {}
         self._unsubscribers: list[Callable[[], None]] = []
         self._refresh_scheduled: bool = False
+        self._last_procedure_path: str = ""
+        self._inspected_market_wp: str | None = None
 
         # Key-chord state machine
         self._chord_state: str = "IDLE"
@@ -245,6 +250,7 @@ class ForkTradersTuiApp(App[None]):
         self._unsubscribers.clear()
 
         await self.procedure_runner.shutdown()
+        self.store.save_cache()
 
         if self.socket_client is not None and self.socket_client.connected:
             try:
@@ -358,6 +364,14 @@ class ForkTradersTuiApp(App[None]):
             self.store.client = self.client
         else:
             self.client.set_token(profile.token)
+
+        self.store.cache_path = default_cache_path(profile)
+        self.store.waypoints.clear()
+        self.store.markets.clear()
+        self.store.shipyards.clear()
+        self.store.constructions.clear()
+        self.store._cache_loaded = False
+        self._inspected_market_wp = None
 
         if self._auto_connect_socket:
             if self.socket_client is not None and self.socket_client.connected:
@@ -488,19 +502,29 @@ class ForkTradersTuiApp(App[None]):
             wp_sym = self._active_waypoint_symbol()
 
             if self._active_tab == "market-view":
+                market_wp = self._inspected_market_wp or wp_sym
                 has_ship_here = bool(
-                    wp_sym
+                    market_wp
                     and any(
-                        s.get("nav", {}).get("waypointSymbol") == wp_sym
+                        s.get("nav", {}).get("waypointSymbol") == market_wp
                         for s in self.store.ships.values()
                     )
                 )
-                market = self.store.markets.get(wp_sym) if wp_sym else None
+                dist_units = self._waypoint_distance(wp_sym, market_wp)
+                market = self.store.markets.get(market_wp) if market_wp else None
+                sys_sym = (
+                    str(ship.get("nav", {}).get("systemSymbol") or "")
+                    if ship
+                    else _system_from_waypoint(market_wp or "")
+                )
                 base.query_one("#market-view", MarketView).update(
                     ship,
                     market,
-                    waypoint_symbol=wp_sym,
+                    waypoint_symbol=market_wp,
                     has_ship_present=has_ship_here,
+                    distance_units=dist_units,
+                    known_markets=self.store.markets,
+                    system_waypoints=self.store.waypoints.get(sys_sym, []) if sys_sym else [],
                 )
             elif self._active_tab == "contract-view":
                 construction = self.store.constructions.get(wp_sym) if wp_sym else None
@@ -890,6 +914,10 @@ class ForkTradersTuiApp(App[None]):
                 self._start_market_transfer_chord()
             elif key == "j":
                 self._start_market_jettison_chord()
+            elif key == "v":
+                self._cycle_market_waypoint(1)
+            elif key in ("V", "shift+v"):
+                self._cycle_market_waypoint(-1)
             else:
                 return
             event.prevent_default()
@@ -1500,7 +1528,68 @@ class ForkTradersTuiApp(App[None]):
     # FleetRoster & SectorRadar messages
     # ------------------------------------------------------------------
 
+    def _waypoint_distance(self, origin_sym: str | None, target_sym: str | None) -> int | None:
+        if not origin_sym or not target_sym or origin_sym == target_sym:
+            return None
+        sys_sym = _system_from_waypoint(origin_sym) or _system_from_waypoint(target_sym)
+        if not sys_sym:
+            return None
+        waypoints = self.store.waypoints.get(sys_sym, [])
+        by_sym = {str(w.get("symbol") or ""): w for w in waypoints if w.get("symbol")}
+        a = by_sym.get(origin_sym)
+        b = by_sym.get(target_sym)
+        if a is None or b is None:
+            return None
+        return round(math.hypot(float(b.get("x", 0)) - float(a.get("x", 0)), float(b.get("y", 0)) - float(a.get("y", 0))))
+
+    def _cycle_market_waypoint(self, delta: int) -> None:
+        ship = self._selected_ship()
+        ship_wp = str(ship.get("nav", {}).get("waypointSymbol") or "") if ship else ""
+        sys_sym = (
+            str(ship.get("nav", {}).get("systemSymbol") or "")
+            if ship
+            else _system_from_waypoint(self._active_waypoint_symbol() or "")
+        )
+        if not sys_sym:
+            return
+        waypoints = self.store.waypoints.get(sys_sym, [])
+        markets = [
+            w
+            for w in waypoints
+            if any(
+                isinstance(t, dict) and t.get("symbol") == "MARKETPLACE"
+                for t in w.get("traits", [])
+            )
+            and w.get("symbol")
+        ]
+        by_sym = {str(w.get("symbol") or ""): w for w in waypoints if w.get("symbol")}
+        origin = by_sym.get(ship_wp)
+        if origin is not None:
+            markets.sort(
+                key=lambda w: math.hypot(
+                    float(w.get("x", 0)) - float(origin.get("x", 0)),
+                    float(w.get("y", 0)) - float(origin.get("y", 0)),
+                )
+            )
+        ordered = [str(w["symbol"]) for w in markets]
+        if ship_wp and ship_wp not in ordered:
+            ordered.insert(0, ship_wp)
+        if not ordered:
+            return
+        current = self._inspected_market_wp or ship_wp or ordered[0]
+        idx = ordered.index(current) if current in ordered else 0
+        next_wp = ordered[(idx + delta) % len(ordered)]
+        self._inspected_market_wp = None if next_wp == ship_wp else next_wp
+        if next_wp not in self.store.markets and self.is_running:
+            self.run_worker(
+                self._refresh_waypoint_and_ui(sys_sym, next_wp),
+                exclusive=True,
+                group="wp-details",
+            )
+        self._refresh_all_views()
+
     def on_fleet_roster_ship_selected(self, message: FleetRoster.ShipSelected) -> None:
+        self._inspected_market_wp = None
         self.store.selected_ship_symbol = message.ship_symbol
         ship = self.store.ships.get(message.ship_symbol)
         if ship is not None:
@@ -1562,6 +1651,7 @@ class ForkTradersTuiApp(App[None]):
                     state_label=state_label,
                     is_active=is_active,
                     is_paused=self.procedure_runner.is_paused(ship_symbol),
+                    initial_path=self._last_procedure_path,
                 ),
                 callback=self._on_procedure_modal_dismissed,
             )
@@ -1671,13 +1761,19 @@ class ForkTradersTuiApp(App[None]):
             return
 
         if action == "attach":
+            builtin_name = str(result.get("builtin") or "").strip()
             path = str(result.get("path") or "").strip()
             try:
-                procedure = load_procedure_from_file(path)
+                if builtin_name:
+                    procedure = create_builtin_procedure(builtin_name)
+                else:
+                    procedure = load_procedure_from_file(path)
+                    self._last_procedure_path = path
             except (ProcedureLoadError, Exception) as exc:
+                target_label = builtin_name or path
                 await self.event_bus.publish(
                     LogMessage(
-                        message=f"Failed to load procedure '{path}': {exc}",
+                        message=f"Failed to load procedure '{target_label}': {exc}",
                         level="ERROR",
                         source="PROC",
                     )

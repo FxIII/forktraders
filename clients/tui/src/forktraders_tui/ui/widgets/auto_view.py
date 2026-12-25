@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from rich.text import Text
 from textual.app import ComposeResult
 from textual.containers import Horizontal, Vertical
 from textual.message import Message
@@ -37,18 +38,16 @@ class AutoView(Vertical):
 
     def __init__(self, **kwargs: Any) -> None:
         super().__init__(**kwargs)
-        self._last_actions_sig: tuple[tuple[str, str, str, str | None], ...] = ()
+        self._last_actions_sig: tuple[tuple[str, str, str], ...] = ()
 
     def compose(self) -> ComposeResult:
         yield Static("[5] AUTO // NO SHIP SELECTED", id="auto-header", classes="panel-header", markup=False)
         yield Static("", id="auto-states", markup=True)
+        yield Horizontal(id="auto-ui-buttons")
         with Horizontal(id="auto-actions-bar"):
-            yield Static("ACTIONS:", id="auto-actions-label", markup=False)
-            yield Horizontal(id="auto-ui-buttons")
-            yield Button("[a] Attach", id="btn-auto-attach", classes="auto-btn")
-            yield Button("[E] Edit", id="btn-auto-edit", classes="auto-btn")
-            yield Button("[W] Studio", id="btn-auto-studio", classes="auto-btn")
-            yield Button("[D] Detach", id="btn-auto-detach", classes="auto-btn")
+            yield Button("[b u #ffb000]A[/]ttach", id="btn-auto-attach", classes="auto-btn")
+            yield Button("[b u #ffb000]E[/]dit", id="btn-auto-edit", classes="auto-btn")
+            yield Button("[b u #ffb000]D[/]etach", id="btn-auto-detach", classes="auto-btn")
         with Horizontal(id="auto-split"):
             with Vertical(id="auto-ctx-pane"):
                 yield Static("CONTEXT (self.ctx)", classes="panel-header", markup=False)
@@ -166,23 +165,55 @@ class AutoView(Vertical):
     def _sync_action_buttons(
         self, actions: list[tuple[str, str, str, str | None]]
     ) -> None:
-        sig = tuple(actions)
+        sig = tuple((ev, key, label) for ev, key, label, _to in actions)
         if sig == self._last_actions_sig:
             return
         self._last_actions_sig = sig
         container = self.query_one("#auto-ui-buttons", Horizontal)
-        container.remove_children()
-        for event_name, key, label, to_state in actions:
-            key_hint = f"[{key}] " if key else ""
-            target_hint = f" -> {to_state}" if to_state else ""
+        existing_by_ev: dict[str, Button] = {}
+        for child in list(container.children):
+            if isinstance(child, Button):
+                ev_attr = str(getattr(child, "data_event_name", "") or "")
+                if ev_attr:
+                    existing_by_ev[ev_attr] = child
+        desired_events = {ev for ev, _key, _label, _to in actions}
+        for ev_name, btn in list(existing_by_ev.items()):
+            if ev_name not in desired_events:
+                btn.remove()
+        for event_name, key, label, _to_state in actions:
+            text = _format_hotkey_label(label, key)
+            existing = existing_by_ev.get(event_name)
+            if existing is not None:
+                existing.label = text
+                continue
             btn = Button(
-                f"{key_hint}{label}{target_hint}",
+                text,
                 id=f"btn-fsm-{event_name}",
                 classes="auto-btn auto-fsm-btn",
             )
             btn.can_focus = False
             setattr(btn, "data_event_name", event_name)
             container.mount(btn)
+
+
+def _format_hotkey_label(label: str, key: str) -> Text:
+    """Highlight `key` inline inside `label` (or append `[key]`), matching ShipBridge style."""
+    if not key:
+        return Text(label)
+    idx = label.lower().find(key.lower())
+    if idx != -1:
+        t = Text()
+        if idx > 0:
+            t.append(label[:idx])
+        t.append(label[idx], style="bold underline #ffb000")
+        if idx + 1 < len(label):
+            t.append(label[idx + 1 :])
+        return t
+    t = Text(label)
+    t.append(" [")
+    t.append(key, style="bold underline #ffb000")
+    t.append("]")
+    return t
 
 
 def _format_ctx_value(value: Any) -> str:

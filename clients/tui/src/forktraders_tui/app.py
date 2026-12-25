@@ -83,7 +83,7 @@ _IDLE_BAR_HINTS: dict[str, str] = {
     "market-view": "IDLE [MARKET] | [b] Buy  [s] Sell  [t] Transfer  [j] Jettison  [v/V] Mkt  [f] Fleet  [Space] Pag",
     "contract-view": "IDLE [CONTRACTS] | [g] Negotiate  [v] Accept  [l] Deliver  [h] Fulfill  [u] Supply  [f] Fleet  [Space] Pag",
     "shipyard-view": "IDLE [SHIPYARD] | [b] Buy  [h] Repair  [v] Quotes  [X] Scrap  [i] Install  [u] Remove  [f] Fleet",
-    "auto-view": "IDLE [AUTO] | [a] Attach/Edit  [W] Studio  [D] Detach  [f] Fleet  + active FSM keys",
+    "auto-view": "IDLE [AUTO] | [a] Attach/Edit  [D] Detach  [f] Fleet  + active FSM keys  (Studio :8765)",
 }
 
 _COMMS_EVENT_TYPES = (
@@ -195,6 +195,7 @@ class ForkTradersTuiApp(App[None]):
             cache_path=default_cache_path(self.profile),
         )
         self.procedure_runner = procedure_runner or ProcedureRunner(self.store, self.event_bus)
+        self.procedure_runner.set_prompt_handler(self._handle_procedure_prompt)
 
         self._active_tab: str = "ops-view"
         self._repair_quotes: dict[str, dict[str, Any]] = {}
@@ -245,6 +246,7 @@ class ForkTradersTuiApp(App[None]):
         self._unsubscribers.append(self.event_bus.subscribe_all(self._on_bus_event))
         self.set_interval(1.0, self._on_tick)
         self._update_command_bar()
+        self._start_fsm_studio(port=8765)
 
         if not self.profile.is_configured:
             self.push_screen(
@@ -642,6 +644,8 @@ class ForkTradersTuiApp(App[None]):
     def action_bridge_cmd(self, command: str) -> None:
         if isinstance(self.focused, Input):
             return
+        if self._active_tab == "auto-view" and command != "procedure":
+            return
         ship_sym = self.store.selected_ship_symbol
         if not ship_sym:
             return
@@ -1013,11 +1017,6 @@ class ForkTradersTuiApp(App[None]):
                 return
             if char == "E" or key in ("E", "shift+e"):
                 self.action_bridge_cmd("procedure")
-                event.prevent_default()
-                event.stop()
-                return
-            if char == "W" or key in ("W", "shift+w"):
-                self.open_fsm_studio()
                 event.prevent_default()
                 event.stop()
                 return
@@ -1871,40 +1870,86 @@ class ForkTradersTuiApp(App[None]):
     def on_auto_view_studio_requested(self, _: AutoView.StudioRequested) -> None:
         self.open_fsm_studio()
 
+    async def _handle_procedure_prompt(self, kind: str, spec: dict[str, Any]) -> Any:
+        """Show a Textual modal for `ProcedureContext.ask_choice` / `ask_number`."""
+        import asyncio
+
+        loop = asyncio.get_running_loop()
+        future: asyncio.Future[Any] = loop.create_future()
+
+        def _done(value: Any) -> None:
+            if not future.done():
+                future.set_result(value)
+
+        if kind == "choice":
+            from forktraders_tui.ui.modals.choice_modal import ChoiceModal
+
+            self.push_screen(
+                ChoiceModal(
+                    title=str(spec.get("title") or "SELECT"),
+                    options=list(spec.get("options") or []),
+                    prompt=str(spec.get("prompt") or ""),
+                ),
+                callback=_done,
+            )
+            return await future
+
+        if kind == "number":
+            self.push_screen(
+                AmountModal(
+                    title=str(spec.get("title") or "AMOUNT"),
+                    prompt=str(spec.get("prompt") or ""),
+                    min_amount=int(spec.get("min_amount") or 1),
+                    max_amount=spec.get("max_amount"),
+                    confirm_label="OK",
+                ),
+                callback=_done,
+            )
+            return await future
+
+        return None
+
     def on_auto_view_detach_requested(self, _: AutoView.DetachRequested) -> None:
         ship_sym = self.store.selected_ship_symbol
         if ship_sym:
             self.run_worker(self._detach_procedure_for_ship(ship_sym))
 
-    def open_fsm_studio(self, *, open_browser: bool = True) -> str | None:
-        """Start (if needed) the embedded local FSM Studio server and open it in the browser."""
+    def _start_fsm_studio(self, *, port: int = 8765) -> str | None:
+        """Start the embedded local FSM Studio HTTP server on `127.0.0.1:<port>`."""
         import threading
-        import webbrowser
 
         from forktraders_tui.fsm_studio.server import create_server
-        from forktraders_tui.procedures.loader import (
-            default_procedures_dir,
-            seed_default_procedures,
-        )
+        from forktraders_tui.procedures.loader import seed_default_procedures
 
-        if self._fsm_studio_server is None:
-            try:
-                seed_default_procedures()
-                server = create_server(host="127.0.0.1", port=0)
-                thread = threading.Thread(
-                    target=server.serve_forever,
-                    name="forktraders-fsm-studio",
-                    daemon=True,
-                )
-                thread.start()
-                self._fsm_studio_server = server
-                port = server.server_address[1]
-                self._fsm_studio_url = f"http://127.0.0.1:{port}"
-            except OSError as exc:
-                self.notify(f"Failed to start FSM Studio: {exc}", severity="error")
-                return None
+        if self._fsm_studio_server is not None:
+            return self._fsm_studio_url
+        try:
+            seed_default_procedures()
+            server = create_server(host="127.0.0.1", port=port)
+            thread = threading.Thread(
+                target=server.serve_forever,
+                name="forktraders-fsm-studio",
+                daemon=True,
+            )
+            thread.start()
+            self._fsm_studio_server = server
+            actual_port = server.server_address[1]
+            self._fsm_studio_url = f"http://127.0.0.1:{actual_port}"
+            self.store.append_log(f"FSM Studio listening on {self._fsm_studio_url}")
+            return self._fsm_studio_url
+        except OSError as exc:
+            self.store.append_log(f"FSM Studio port {port} unavailable: {exc}")
+            return None
 
-        url = self._fsm_studio_url or ""
+    def open_fsm_studio(self, *, open_browser: bool = True) -> str | None:
+        """Ensure FSM Studio is running on port 8765 and optionally open the browser."""
+        import webbrowser
+
+        from forktraders_tui.procedures.loader import default_procedures_dir
+
+        url = self._start_fsm_studio(port=8765)
+        if not url:
+            return None
         ship_sym = self.store.selected_ship_symbol
         if ship_sym:
             proc = self.procedure_runner.get_procedure(ship_sym)

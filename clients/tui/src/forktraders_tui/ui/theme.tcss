@@ -530,29 +530,26 @@ ModalScreen {
     border-bottom: solid $border-dim;
 }
 
+#auto-ui-buttons {
+    width: 1fr;
+    height: auto;
+    align-horizontal: left;
+    align-vertical: middle;
+    padding: 0 1;
+}
+
 #auto-actions-bar {
-    height: 3;
+    width: 1fr;
+    height: auto;
+    align-horizontal: right;
     align-vertical: middle;
     padding: 0 1;
     border-bottom: solid $border-dim;
 }
 
-#auto-actions-label {
-    width: auto;
-    margin-right: 1;
-    color: $fg-amber;
-    text-style: bold;
-}
-
-#auto-ui-buttons {
-    width: 1fr;
-    height: auto;
-    align-vertical: middle;
-}
-
 .auto-btn {
     height: 1;
-    min-width: 10;
+    min-width: 8;
     margin-right: 1;
     border: none;
     background: $bg-highlight;

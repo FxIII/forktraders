@@ -908,11 +908,231 @@
     gap: 8px;
     flex-wrap: wrap;
   }
+
+  /* ── Large Modal Python Editor ── */
+  .code-modal-backdrop {
+    display: none;
+    position: fixed;
+    inset: 0;
+    background: rgba(5, 8, 14, 0.78);
+    backdrop-filter: blur(5px);
+    z-index: 95;
+    align-items: center;
+    justify-content: center;
+    padding: 24px;
+  }
+  .code-modal-backdrop.open { display: flex; }
+
+  .code-modal {
+    width: min(1140px, 94vw);
+    height: min(760px, 88vh);
+    background: var(--bg-panel);
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius-lg);
+    box-shadow: 0 28px 80px rgba(0, 0, 0, 0.8);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+  .code-modal-head {
+    padding: 12px 16px;
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    background: #0f141e;
+  }
+  .code-modal-title-wrap {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+  }
+  .code-modal-title {
+    font-family: var(--font-mono);
+    font-size: 14px;
+    font-weight: 700;
+    color: var(--text-primary);
+  }
+  .code-modal-body {
+    flex: 1;
+    display: grid;
+    grid-template-columns: 1fr 310px;
+    min-height: 0;
+  }
+  .code-editor-pane {
+    display: flex;
+    position: relative;
+    background: #0b0f17;
+    border-right: 1px solid var(--border);
+    min-height: 0;
+    overflow: hidden;
+  }
+  .code-gutter {
+    width: 48px;
+    padding: 16px 8px 16px 0;
+    text-align: right;
+    font-family: var(--font-mono);
+    font-size: 13px;
+    line-height: 1.6;
+    color: #4b5770;
+    background: #090d14;
+    border-right: 1px solid #1c2433;
+    user-select: none;
+    overflow: hidden;
+    white-space: pre;
+    flex-shrink: 0;
+  }
+  .code-layer-wrap {
+    position: relative;
+    flex: 1;
+    min-width: 0;
+    min-height: 0;
+    overflow: hidden;
+  }
+  .code-highlight,
+  .code-input {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    padding: 16px 18px;
+    margin: 0;
+    border: none;
+    outline: none;
+    font-family: var(--font-mono);
+    font-size: 13px;
+    line-height: 1.6;
+    tab-size: 4;
+    white-space: pre;
+    overflow: auto;
+    letter-spacing: 0;
+    word-spacing: 0;
+  }
+  .code-highlight {
+    pointer-events: none;
+    color: #d6e1f2;
+    background: transparent;
+    z-index: 1;
+  }
+  .code-input {
+    background: transparent;
+    color: transparent;
+    caret-color: #7dd3fc;
+    resize: none;
+    z-index: 2;
+  }
+  .code-input::selection {
+    background: rgba(56, 189, 248, 0.28);
+  }
+  .code-input:disabled {
+    cursor: not-allowed;
+  }
+
+  /* Python syntax tokens */
+  .py-kw  { color: #c084fc; font-weight: 600; }
+  .py-bi  { color: #38bdf8; }
+  .py-str { color: #86efac; }
+  .py-com { color: #64748b; font-style: italic; }
+  .py-num { color: #fbbf24; }
+  .py-def { color: #60a5fa; font-weight: 600; }
+  .py-dec { color: #f472b6; }
+  .py-self { color: #fb7185; }
+
+  .code-helper-pane {
+    background: #10151f;
+    padding: 14px;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+  .helper-section-title {
+    font-size: 10px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    color: var(--text-muted);
+    margin-bottom: 6px;
+  }
+  .helper-card {
+    background: var(--bg-card);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    padding: 9px 10px;
+    font-size: 11.5px;
+    line-height: 1.5;
+    color: var(--text-secondary);
+  }
+  .helper-card code {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: #bae6fd;
+  }
+  .snippet-btn {
+    width: 100%;
+    text-align: left;
+    background: var(--bg-input);
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius-sm);
+    padding: 6px 8px;
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: #d6e1f2;
+    cursor: pointer;
+    margin-bottom: 5px;
+    transition: border-color 0.12s ease, background 0.12s ease;
+  }
+  .snippet-btn:hover { border-color: var(--accent-state); background: #141b28; }
+  .code-modal-foot {
+    padding: 9px 16px;
+    border-top: 1px solid var(--border);
+    background: #0f141e;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    font-size: 11.5px;
+  }
 </style>
 </head>
 <body>
 
 <div class="toast" id="toast"></div>
+
+<!-- Large Python Method Editor Modal -->
+<div class="code-modal-backdrop" id="codeModalBackdrop" onclick="if (event.target === this) closeCodeModal()">
+  <div class="code-modal" role="dialog" aria-modal="true">
+    <div class="code-modal-head">
+      <div class="code-modal-title-wrap">
+        <span class="code-modal-title" id="codeModalTitle">method()</span>
+        <span class="badge user" id="codeModalRoleBadge">hook</span>
+        <span class="badge" id="codeModalClassBadge">SpaceTradersFSM</span>
+      </div>
+      <div style="display:flex;align-items:center;gap:8px;">
+        <button class="btn btn-xs danger" id="codeModalDeleteBtn" onclick="deleteMethodFromModal()">Elimina metodo</button>
+        <button class="btn btn-xs primary" id="codeModalSaveBtn" onclick="saveCurrent()">Salva (⌘S)</button>
+        <button class="btn btn-xs" onclick="closeCodeModal()">Esc ✕</button>
+      </div>
+    </div>
+    <div class="code-modal-body">
+      <div class="code-editor-pane">
+        <div class="code-gutter" id="codeGutter">1</div>
+        <div class="code-layer-wrap">
+          <pre class="code-highlight" id="codeHighlight" aria-hidden="true"></pre>
+          <textarea class="code-input" id="codeModalTextarea" spellcheck="false" autocomplete="off" autocapitalize="off"
+                    oninput="onCodeModalInput()" onscroll="syncCodeModalScroll()" onkeydown="onCodeModalKeydown(event)"></textarea>
+        </div>
+      </div>
+      <aside class="code-helper-pane" id="codeHelperPane"></aside>
+    </div>
+    <div class="code-modal-foot">
+      <div id="codeModalStatus" style="color:var(--accent-initial);">✓ Sintassi Python valida</div>
+      <div style="color:var(--text-muted);font-family:var(--font-mono);font-size:10.5px;">Tab = 4 spazi · Shift+Tab = unindent · ⌘S = salva · Esc = chiudi</div>
+    </div>
+  </div>
+</div>
 
 <header class="topbar">
   <div class="brand">
@@ -1850,9 +2070,10 @@ function renderInspector() {
         ${!ro ? `<button class="btn btn-xs danger" onclick="deleteMethod('${m.name}')">Elimina</button>` : ""}
       </div>
       <div class="inspector-body">
+        <button class="btn primary" onclick="openCodeModal('${m.name}')">⤢ Apri Editor Python</button>
         <div class="field-group">
-          <label class="field-label">Codice Python (validato con ast.parse)</label>
-          <textarea class="code-textarea" ${dis} spellcheck="false" oninput="updateMethodSource('${m.name}', this.value)">${m.source.replace(/</g, "&lt;")}</textarea>
+          <label class="field-label">Anteprima</label>
+          <pre style="background:var(--bg-input);border:1px solid var(--border);border-radius:var(--radius-sm);padding:10px;font-family:var(--font-mono);font-size:11px;line-height:1.5;color:#cbd5e1;overflow-x:auto;max-height:280px;">${escapeHtml(m.source)}</pre>
         </div>
         ${diagnosticsHtml()}
       </div>
@@ -1993,7 +2214,11 @@ function deleteMethod(name) {
 
 function selectState(st) { selected = { type: "state", id: st }; renderAll(); }
 function selectTransition(id) { selected = { type: "trans", id }; renderAll(); }
-function selectMethod(name) { selected = { type: "method", id: name }; renderAll(); }
+function selectMethod(name) {
+  selected = { type: "method", id: name };
+  renderAll();
+  openCodeModal(name);
+}
 
 function setView(v) {
   currentView = v;
@@ -2407,7 +2632,278 @@ function renderPickerList() {
   }
 }
 
+/* ── Large Modal Python Editor (Syntax Highlight + Contextual Helper) ── */
+let codeModalMethod = null;
+
+function escapeHtml(str) {
+  return String(str)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
+}
+
+function highlightPython(code) {
+  const tokenRe = /(#[^\n]*|"""[\s\S]*?"""|'''[\s\S]*?'''|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|@[a-zA-Z_][a-zA-Z0-9_.]*|\b(?:async|await|def|class|return|if|elif|else|for|while|in|not|and|or|is|try|except|finally|with|as|pass|break|continue|lambda|yield|import|from|True|False|None)\b|\b(?:bool|int|float|str|dict|list|set|tuple|len|min|max|sum|any|all|round|isinstance|getattr|setattr|hasattr|next|sorted|range|enumerate)\b|\bself\b|\b\d+(?:\.\d+)?\b)/g;
+  let out = "";
+  let last = 0;
+  let prevKw = "";
+  for (const match of code.matchAll(tokenRe)) {
+    const idx = match.index || 0;
+    if (idx > last) {
+      const gap = code.slice(last, idx);
+      out += escapeHtml(gap);
+      if (gap.trim()) prevKw = "";
+    }
+    const tok = match[0];
+    if (tok.startsWith("#")) {
+      out += `<span class="py-com">${escapeHtml(tok)}</span>`;
+    } else if (tok.startsWith('"') || tok.startsWith("'")) {
+      out += `<span class="py-str">${escapeHtml(tok)}</span>`;
+    } else if (tok.startsWith("@")) {
+      out += `<span class="py-dec">${escapeHtml(tok)}</span>`;
+    } else if (tok === "self") {
+      out += `<span class="py-self">${tok}</span>`;
+    } else if (/^\d/.test(tok)) {
+      out += `<span class="py-num">${tok}</span>`;
+    } else if (/^(async|await|def|class|return|if|elif|else|for|while|in|not|and|or|is|try|except|finally|with|as|pass|break|continue|lambda|yield|import|from|True|False|None)$/.test(tok)) {
+      out += `<span class="py-kw">${tok}</span>`;
+      prevKw = tok;
+    } else {
+      out += `<span class="py-bi">${tok}</span>`;
+      prevKw = "";
+    }
+    last = idx + tok.length;
+  }
+  if (last < code.length) out += escapeHtml(code.slice(last));
+  if (code.endsWith("\n")) out += " ";
+  return out;
+}
+
+function detectMethodRole(name) {
+  if (!currentDoc) return "hook";
+  for (const t of currentDoc.transitions || []) {
+    if (t.guard === name) return "guard";
+  }
+  for (const t of currentDoc.transitions || []) {
+    if (t.to === name || (t.from || []).includes(name)) return "state";
+  }
+  for (const t of currentDoc.transitions || []) {
+    if (t.pre === name || t.post === name) return "hook";
+  }
+  const m = (currentDoc.custom_methods || {})[name];
+  if (m && /->\s*bool/.test(m.source || "")) return "guard";
+  if (m && m.is_async && /return\s+["']/.test(m.source || "")) return "state";
+  return "hook";
+}
+
+function renderCodeHelper(name, role) {
+  const roleInfo = {
+    guard: {
+      title: "Guardia [guard]",
+      sig: `def ${name}(self, ev=None) -> bool:`,
+      desc: "Decide se la transizione può scattare. Restituisce <code>True</code> o <code>False</code>. Deve essere veloce e senza side-effect pesanti.",
+      snippets: [
+        { label: "Controlla cargo libero", code: "    free = self.api.ship['cargo']['capacity'] - self.api.ship['cargo']['units']\n    return free <= 2" },
+        { label: "Controlla carburante %", code: "    fuel = self.api.ship.get('fuel', {})\n    return fuel.get('current', 0) < fuel.get('capacity', 0) * 0.5" },
+        { label: "Controlla chiave in ctx", code: "    return bool(getattr(self.ctx, 'target', None))" },
+      ],
+    },
+    hook: {
+      title: "Hook /pre o :post",
+      sig: `async def ${name}(self, ev=None) -> None:`,
+      desc: "Esegue un'azione durante la transizione (può essere <code>def</code> o <code>async def</code>). Utile per popolare <code>self.ctx</code> o chiedere input con <code>self.api.ask_*</code>.",
+      snippets: [
+        { label: "Imposta target in ctx", code: "    self.ctx.target = self.api.waypoint_symbol" },
+        { label: "Prompt scelta utente", code: "    val = await self.api.ask_choice('SCEGLI', [('a', 'Opzione A')])\n    if val:\n        self.ctx.choice = val" },
+        { label: "Log in [5] AUTO", code: "    self.api.log(f'hook {self.name}: ok')" },
+        { label: "Switch a un'altra FSM", code: "    await self.api.switch_to('auto_stack')" },
+      ],
+    },
+    state: {
+      title: "Stato custom",
+      sig: `async def ${name}(self) -> str | None:`,
+      desc: "Eseguito quando la macchina entra nello stato. Ritorna il <b>nome dell'evento</b> da sparare al termine (es. <code>'done'</code>), oppure <code>None</code> per restare in attesa di eventi esterni.",
+      snippets: [
+        { label: "Vola verso ctx.target", code: "    await self.api.navigate(self.ctx.target)\n    return None" },
+        { label: "Vai in orbita / dock", code: "    await self.api.orbit()\n    return 'done'" },
+        { label: "Attendi X secondi", code: "    await self.api.sleep(10.0)\n    return 'done'" },
+      ],
+    },
+  };
+  const info = roleInfo[role] || roleInfo.hook;
+  const ctxKeys = currentDoc && currentDoc.transitions
+    ? ["target", "leg", "surveys", "visited", "cycles", "scans", "queue"]
+    : [];
+
+  document.getElementById("codeHelperPane").innerHTML = `
+    <div>
+      <div class="helper-section-title">${info.title}</div>
+      <div class="helper-card">
+        <div style="margin-bottom:6px;"><code>${escapeHtml(info.sig)}</code></div>
+        <div>${info.desc}</div>
+      </div>
+    </div>
+
+    <div>
+      <div class="helper-section-title">API rapide (self.api)</div>
+      <div class="helper-card" style="font-family:var(--font-mono);font-size:10.5px;line-height:1.65;">
+        <div><code>.ship</code> / <code>.waypoints</code> / <code>.markets</code></div>
+        <div><code>.contracts</code> / <code>.waypoint_symbol</code></div>
+        <div><code>.orbit()</code> · <code>.dock()</code> · <code>.navigate(wp)</code></div>
+        <div><code>.refuel()</code> · <code>.sell(sym, n)</code> · <code>.purchase(sym, n)</code></div>
+        <div><code>.deliver_contract(cid, sym, n)</code></div>
+        <div><code>.ask_choice(title, opts)</code> · <code>.ask_number(title)</code></div>
+        <div><code>.emit(sig, **data)</code> · <code>.switch_to(name)</code></div>
+        <div><code>.log(msg)</code> · <code>.sleep(sec)</code></div>
+      </div>
+    </div>
+
+    <div>
+      <div class="helper-section-title">Chiavi condivise (self.ctx)</div>
+      <div class="helper-card" style="display:flex;flex-wrap:wrap;gap:5px;">
+        ${ctxKeys.map(k => `<code style="background:var(--bg-input);border:1px solid var(--border);padding:2px 6px;border-radius:4px;">${k}</code>`).join("")}
+      </div>
+    </div>
+
+    <div>
+      <div class="helper-section-title">Snippet rapidi (clicca per inserire)</div>
+      ${info.snippets.map((s, i) => `
+        <button class="snippet-btn" type="button" onclick="insertCodeSnippet(${i}, '${role}')">+ ${s.label}</button>
+      `).join("")}
+    </div>
+  `;
+  window._currentCodeSnippets = info.snippets;
+}
+
+function insertCodeSnippet(idx) {
+  const sn = (window._currentCodeSnippets || [])[idx];
+  const ta = document.getElementById("codeModalTextarea");
+  if (!sn || !ta || ta.disabled) return;
+  const start = ta.selectionStart || 0;
+  const end = ta.selectionEnd || 0;
+  const val = ta.value;
+  const prefix = start > 0 && val[start - 1] !== "\n" ? "\n" : "";
+  ta.value = val.slice(0, start) + prefix + sn.code + "\n" + val.slice(end);
+  ta.selectionStart = ta.selectionEnd = start + prefix.length + sn.code.length + 1;
+  onCodeModalInput();
+  ta.focus();
+}
+
+function openCodeModal(name) {
+  if (!currentDoc) return;
+  const m = (currentDoc.custom_methods || {})[name];
+  if (!m) return;
+  codeModalMethod = name;
+  const role = detectMethodRole(name);
+  const ro = Boolean(currentDoc.readonly);
+
+  document.getElementById("codeModalTitle").textContent = `${name}()`;
+  document.getElementById("codeModalRoleBadge").textContent = role.toUpperCase();
+  document.getElementById("codeModalClassBadge").textContent = currentDoc.class_name || "SpaceTradersFSM";
+  document.getElementById("codeModalDeleteBtn").style.display = ro ? "none" : "inline-flex";
+  document.getElementById("codeModalSaveBtn").style.display = ro ? "none" : "inline-flex";
+
+  const ta = document.getElementById("codeModalTextarea");
+  ta.value = m.source || "";
+  ta.disabled = ro;
+  renderCodeHelper(name, role);
+  syncCodeModalHighlight();
+  updateCodeModalStatus();
+  document.getElementById("codeModalBackdrop").classList.add("open");
+  requestAnimationFrame(() => ta.focus());
+}
+
+function closeCodeModal() {
+  codeModalMethod = null;
+  document.getElementById("codeModalBackdrop").classList.remove("open");
+}
+
+function syncCodeModalHighlight() {
+  const ta = document.getElementById("codeModalTextarea");
+  const hl = document.getElementById("codeHighlight");
+  const gutter = document.getElementById("codeGutter");
+  const text = ta.value || "";
+  hl.innerHTML = highlightPython(text);
+  const count = Math.max(1, text.split("\n").length);
+  gutter.textContent = Array.from({ length: count }, (_, i) => String(i + 1)).join("\n");
+  syncCodeModalScroll();
+}
+
+function syncCodeModalScroll() {
+  const ta = document.getElementById("codeModalTextarea");
+  const hl = document.getElementById("codeHighlight");
+  const gutter = document.getElementById("codeGutter");
+  hl.scrollTop = ta.scrollTop;
+  hl.scrollLeft = ta.scrollLeft;
+  gutter.scrollTop = ta.scrollTop;
+}
+
+function updateCodeModalStatus() {
+  const statusEl = document.getElementById("codeModalStatus");
+  if (!codeModalMethod || !currentDoc) return;
+  const err = (currentDoc.diagnostics || []).find(d => d.level === "error" && d.method === codeModalMethod);
+  if (err) {
+    statusEl.style.color = "var(--accent-error)";
+    statusEl.textContent = `✗ ${err.message}`;
+  } else {
+    statusEl.style.color = "var(--accent-initial)";
+    statusEl.textContent = "✓ Sintassi Python valida";
+  }
+}
+
+function onCodeModalInput() {
+  if (!codeModalMethod || !currentDoc || currentDoc.readonly) return;
+  const ta = document.getElementById("codeModalTextarea");
+  syncCodeModalHighlight();
+  updateMethodSource(codeModalMethod, ta.value);
+  setTimeout(updateCodeModalStatus, 360);
+}
+
+function onCodeModalKeydown(e) {
+  const ta = e.target;
+  if (e.key === "Tab") {
+    e.preventDefault();
+    const start = ta.selectionStart;
+    const end = ta.selectionEnd;
+    if (!e.shiftKey) {
+      ta.value = ta.value.slice(0, start) + "    " + ta.value.slice(end);
+      ta.selectionStart = ta.selectionEnd = start + 4;
+    } else {
+      const lineStart = ta.value.lastIndexOf("\n", start - 1) + 1;
+      if (ta.value.slice(lineStart, lineStart + 4) === "    ") {
+        ta.value = ta.value.slice(0, lineStart) + ta.value.slice(lineStart + 4);
+        ta.selectionStart = ta.selectionEnd = Math.max(lineStart, start - 4);
+      }
+    }
+    onCodeModalInput();
+  } else if (e.key === "Enter") {
+    const start = ta.selectionStart;
+    const lineStart = ta.value.lastIndexOf("\n", start - 1) + 1;
+    const curLine = ta.value.slice(lineStart, start);
+    const indentMatch = curLine.match(/^(\s*)/);
+    let indent = indentMatch ? indentMatch[1] : "";
+    if (curLine.trimEnd().endsWith(":")) indent += "    ";
+    e.preventDefault();
+    const end = ta.selectionEnd;
+    ta.value = ta.value.slice(0, start) + "\n" + indent + ta.value.slice(end);
+    ta.selectionStart = ta.selectionEnd = start + 1 + indent.length;
+    onCodeModalInput();
+  }
+}
+
+function deleteMethodFromModal() {
+  if (!codeModalMethod) return;
+  const name = codeModalMethod;
+  closeCodeModal();
+  deleteMethod(name);
+}
+
 window.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && codeModalMethod) {
+    e.preventDefault();
+    closeCodeModal();
+    return;
+  }
   if (e.key === "Escape" && pickerCtx) {
     e.preventDefault();
     closePicker();

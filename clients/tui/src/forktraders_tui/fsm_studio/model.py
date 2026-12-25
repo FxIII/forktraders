@@ -80,6 +80,20 @@ _STATE_META: dict[str, dict[str, Any]] = {
         "writes": ["ctx.scans"],
         "emits": ["refresh"],
     },
+    "executing": {
+        "kind": "work",
+        "description": "Pops and executes the next queued task (goto, sell, deliver) from ctx.queue.",
+        "reads": ["ctx.queue"],
+        "writes": ["ctx.queue", "ctx.target"],
+        "emits": ["step_done", "wait_arrival", "empty"],
+    },
+    "waiting": {
+        "kind": "wait",
+        "description": "Waits for ShipArrived event before resuming queued tasks.",
+        "reads": [],
+        "writes": [],
+        "emits": [],
+    },
     "paused": {
         "kind": "wait",
         "description": "Paused state; waits for manual resume.",
@@ -114,6 +128,7 @@ _GUARD_META: dict[str, dict[str, Any]] = {
     "has_gas_giant": {"owner": "SpaceTradersFSM", "description": "A gas giant exists in current system.", "reads": []},
     "has_scout_targets": {"owner": "SpaceTradersFSM", "description": "At least one marketplace/shipyard exists in system.", "reads": []},
     "single_scout_target": {"owner": "SpaceTradersFSM", "description": "Exactly one marketplace/shipyard exists in system.", "reads": []},
+    "has_queued_tasks": {"owner": "SpaceTradersFSM", "description": "ctx.queue contains at least one pending task.", "reads": ["ctx.queue"]},
     "claim_job": {"owner": "SpaceTradersFSM", "description": "Atomically claims ev['job_id'] on FleetBus.", "reads": []},
 }
 
@@ -126,10 +141,14 @@ _HOOK_META: dict[str, dict[str, Any]] = {
     "set_next_scout": {"description": "Picks next unvisited scout target and sets ctx.target, ctx.leg='scout'.", "writes": ["ctx.target", "ctx.leg"]},
     "do_clear_surveys": {"description": "Clears cached ctx.surveys list.", "writes": ["ctx.surveys"]},
     "reset_tour": {"description": "Resets ctx.visited and ctx.target.", "writes": ["ctx.visited", "ctx.target"]},
+    "enqueue_goto": {"description": "Prompts for destination waypoint and appends a goto task to ctx.queue.", "writes": ["ctx.queue"]},
+    "enqueue_sell": {"description": "Prompts for cargo symbol/units and appends a sell task to ctx.queue.", "writes": ["ctx.queue"]},
+    "enqueue_deliver": {"description": "Appends a contract deliver task to ctx.queue.", "writes": ["ctx.queue"]},
+    "refuel_on_arrival": {"description": "Refuels the ship if the current waypoint has MARKETPLACE or FUEL_STATION.", "writes": []},
     "replan": {"description": "Async hook that fires 'start'.", "writes": []},
 }
 
-_STATE_EVENTS = ["start", "done", "sold", "scanned", "refresh", "no_target"]
+_STATE_EVENTS = ["start", "done", "sold", "scanned", "refresh", "no_target", "step_done", "wait_arrival", "empty"]
 
 
 def builtin_catalog() -> dict[str, Any]:

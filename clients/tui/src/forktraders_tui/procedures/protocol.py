@@ -9,6 +9,8 @@ import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from pathlib import Path
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
 from forktraders_tui.events import (
@@ -67,6 +69,9 @@ class ProcedureContext:
         signal_emitter: Callable[..., Awaitable[None]] | None = None,
         job_claimer: Callable[[str, str], bool] | None = None,
         job_releaser: Callable[[str, str], None] | None = None,
+        prompt_handler: Callable[[str, dict[str, Any]], Awaitable[Any]] | None = None,
+        ship_ctx: SimpleNamespace | None = None,
+        switcher: Callable[..., Awaitable[None]] | None = None,
     ) -> None:
         self.ship_symbol = ship_symbol
         self._store = store
@@ -76,7 +81,26 @@ class ProcedureContext:
         self._signal_emitter = signal_emitter
         self._job_claimer = job_claimer
         self._job_releaser = job_releaser
+        self._prompt_handler = prompt_handler
+        self._ship_ctx = ship_ctx if ship_ctx is not None else SimpleNamespace()
+        self._switcher = switcher
         self.logs: deque[tuple[str, str, str]] = deque(maxlen=60)
+
+    @property
+    def ctx(self) -> SimpleNamespace:
+        """Persistent per-ship shared context surviving procedure switches."""
+        return self._ship_ctx
+
+    async def switch_to(
+        self,
+        target: str | ShipProcedure,
+        *,
+        params: dict[str, Any] | None = None,
+    ) -> None:
+        """Hand off this ship to another procedure while preserving `self.ctx`."""
+        if self._switcher is None:
+            raise RuntimeError("Procedure switcher is not configured for this context")
+        await self._switcher(self.ship_symbol, target, params=params)
 
     @property
     def ship(self) -> dict[str, Any]:
@@ -152,6 +176,44 @@ class ProcedureContext:
         """Broadcast a `fleet:<signal>` event to other active procedures."""
         if self._signal_emitter is not None:
             await self._signal_emitter(signal, source_ship=self.ship_symbol, **payload)
+
+    async def ask_choice(
+        self,
+        title: str,
+        options: list[tuple[str, str]],
+        *,
+        prompt: str = "",
+    ) -> str | None:
+        """Ask the user to select an option via the UI (returns None if cancelled/headless)."""
+        if self._prompt_handler is None or not options:
+            return None
+        result = await self._prompt_handler(
+            "choice",
+            {"title": title, "prompt": prompt, "options": list(options)},
+        )
+        return str(result) if result is not None else None
+
+    async def ask_number(
+        self,
+        title: str,
+        *,
+        prompt: str = "",
+        min_amount: int = 1,
+        max_amount: int | None = None,
+    ) -> int | None:
+        """Ask the user for an integer quantity via the UI (returns None if cancelled/headless)."""
+        if self._prompt_handler is None:
+            return None
+        result = await self._prompt_handler(
+            "number",
+            {
+                "title": title,
+                "prompt": prompt,
+                "min_amount": min_amount,
+                "max_amount": max_amount,
+            },
+        )
+        return int(result) if result is not None else None
 
     def claim_job(self, job_id: str) -> bool:
         """Atomically claim `job_id` for this ship (returns False if already claimed)."""
@@ -400,11 +462,63 @@ class ProcedureRunner:
         self._store = store
         self._event_bus = event_bus
         self._entries: dict[str, _ProcedureEntry] = {}
+        self._ship_contexts: dict[str, SimpleNamespace] = {}
         self._claimed_jobs: dict[str, str] = {}
+        self._prompt_handler: Callable[[str, dict[str, Any]], Awaitable[Any]] | None = None
         self._unsubscribers = [
             event_bus.subscribe(event_type, self._on_bus_event)
             for event_type in _ROUTED_EVENTS
         ]
+
+    def ship_ctx(self, ship_symbol: str) -> SimpleNamespace:
+        """Return the persistent shared `SimpleNamespace` context for `ship_symbol`."""
+        ctx = self._ship_contexts.get(ship_symbol)
+        if ctx is None:
+            ctx = SimpleNamespace()
+            self._ship_contexts[ship_symbol] = ctx
+        return ctx
+
+    def _resolve_procedure(self, target: str | ShipProcedure) -> ShipProcedure:
+        if not isinstance(target, str):
+            return target
+        from forktraders_tui.procedures.loader import (
+            default_procedures_dir,
+            load_procedure_from_file,
+        )
+
+        filename = target if target.endswith(".py") else f"{target}.py"
+        candidates = (
+            default_procedures_dir() / filename,
+            Path(__file__).resolve().parent / "templates" / filename,
+        )
+        for path in candidates:
+            if path.is_file():
+                return load_procedure_from_file(path)
+        raise FileNotFoundError(f"Procedure '{target}' not found")
+
+    async def switch_to(
+        self,
+        ship_symbol: str,
+        target: str | ShipProcedure,
+        *,
+        params: dict[str, Any] | None = None,
+    ) -> None:
+        """Switch `ship_symbol` to `target` procedure, keeping its shared `ctx`."""
+        next_proc = self._resolve_procedure(target)
+
+        async def _do_switch() -> None:
+            await self.attach(ship_symbol, next_proc, params=params)
+
+        # Spawn independently so callers running inside the current procedure's task
+        # do not cancel themselves mid-await during detach().
+        asyncio.get_running_loop().create_task(_do_switch())
+
+    def set_prompt_handler(
+        self,
+        handler: Callable[[str, dict[str, Any]], Awaitable[Any]] | None,
+    ) -> None:
+        """Register an async UI prompt callback used by `ProcedureContext.ask_*`."""
+        self._prompt_handler = handler
 
     def get_procedure(self, ship_symbol: str) -> ShipProcedure | None:
         """Return the procedure currently attached to `ship_symbol`, if any."""
@@ -495,6 +609,9 @@ class ProcedureRunner:
             signal_emitter=self.broadcast_signal,
             job_claimer=self._claim_job,
             job_releaser=self._release_job,
+            prompt_handler=self._prompt_handler,
+            ship_ctx=self.ship_ctx(ship_symbol),
+            switcher=self.switch_to,
         )
         queue: asyncio.Queue[TuiEvent] = asyncio.Queue()
         entry = _ProcedureEntry(

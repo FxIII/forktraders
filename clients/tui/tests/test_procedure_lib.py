@@ -260,7 +260,7 @@ def test_seed_default_procedures_does_not_overwrite_and_resolve_editor(
 
     created = seed_default_procedures(tmp_path)
     created_names = {p.name for p in created}
-    assert created_names == {"auto_siphoner.py", "probe_scout.py"}
+    assert created_names == {"auto_siphoner.py", "auto_stack.py", "probe_scout.py"}
     assert custom.read_text(encoding="utf-8") == "# user edited\n"
     assert load_procedure_from_file(tmp_path / "probe_scout.py").name == "probe_scout"
 

@@ -27,6 +27,7 @@ from forktraders_tui.events import (
 from forktraders_tui.procedures.lib import (
     cargo_free,
     distance,
+    ensure_docked,
     ensure_in_orbit,
     find_nearest_marketplace,
     has_mount,
@@ -336,6 +337,9 @@ class YamlFSM:
 
     async def on_start(self, ctx: ProcedureContext) -> None:
         self.api = ctx
+        shared_ctx = getattr(ctx, "ctx", None)
+        if shared_ctx is not None:
+            self.ctx = shared_ctx
         self._stopped = False
         self.last_error = None
         self.current = self.initial
@@ -510,12 +514,18 @@ class SpaceTradersFSM(YamlFSM):
     """Generic SpaceTraders building-block states, guards, and hooks for `YamlFSM`."""
 
     def on_attach(self) -> None:
-        self.ctx.target = None
-        self.ctx.leg = "site"
-        self.ctx.surveys = []
-        self.ctx.visited = []
-        self.ctx.cycles = 0
-        self.ctx.scans = 0
+        defaults: dict[str, Any] = {
+            "target": None,
+            "leg": "site",
+            "surveys": [],
+            "visited": [],
+            "cycles": 0,
+            "scans": 0,
+            "queue": [],
+        }
+        for key, value in defaults.items():
+            if not hasattr(self.ctx, key):
+                setattr(self.ctx, key, value)
         self.api.log(f"{self.name} attached")
 
     @property
@@ -567,6 +577,9 @@ class SpaceTradersFSM(YamlFSM):
 
     def single_scout_target(self, *_: Any, **__: Any) -> bool:
         return len(self._scout_targets()) == 1
+
+    def has_queued_tasks(self, *_: Any, **__: Any) -> bool:
+        return bool(getattr(self.ctx, "queue", None))
 
     def claim_job(self, ev: Any = None, *_: Any, **__: Any) -> bool:
         if not isinstance(ev, dict):
@@ -632,6 +645,91 @@ class SpaceTradersFSM(YamlFSM):
     async def replan(self, *_: Any, **__: Any) -> None:
         await self.fire("start")
 
+    async def enqueue_goto(self, *_: Any, **__: Any) -> None:
+        origin = self.api.current_waypoint
+        options: list[tuple[str, str]] = []
+        for wp in self.api.waypoints:
+            sym = str(wp.get("symbol") or "")
+            if not sym:
+                continue
+            wp_type = str(wp.get("type") or "")
+            traits = {
+                str(t.get("symbol") or "")
+                for t in wp.get("traits", [])
+                if isinstance(t, dict)
+            }
+            fuel_tag = " [FUEL]" if (traits & {"MARKETPLACE", "FUEL_STATION"}) else ""
+            dist_txt = f"{distance(origin, wp):.0f}u" if origin else "?"
+            options.append((sym, f"{sym} ({wp_type})  {dist_txt}{fuel_tag}"))
+        options.sort(
+            key=lambda item: distance(
+                origin,
+                next((w for w in self.api.waypoints if w.get("symbol") == item[0]), {}),
+            )
+            if origin
+            else 0.0
+        )
+        wp_sym = await self.api.ask_choice(
+            "GOTO WAYPOINT",
+            options,
+            prompt="Select destination waypoint to append to queue:",
+        )
+        if wp_sym:
+            self.ctx.queue.append({"op": "goto", "wp": wp_sym})
+            self.api.log(f"Queued goto {wp_sym} (q={len(self.ctx.queue)})")
+
+    async def enqueue_sell(self, *_: Any, **__: Any) -> None:
+        inv = list(self.api.ship.get("cargo", {}).get("inventory", []))
+        if not inv:
+            self.api.log("Cargo is empty; nothing to sell")
+            return
+        options = [
+            (
+                str(item.get("symbol") or ""),
+                f"{item.get('symbol')}  (x{item.get('units', 0)})",
+            )
+            for item in inv
+            if item.get("symbol") and int(item.get("units") or 0) > 0
+        ]
+        if not options:
+            self.api.log("Cargo is empty; nothing to sell")
+            return
+        symbol = await self.api.ask_choice(
+            "SELL CARGO",
+            options,
+            prompt="Select good to sell (cancel amount modal to sell all):",
+        )
+        if not symbol:
+            return
+        available = next(
+            (int(i.get("units") or 0) for i in inv if i.get("symbol") == symbol),
+            0,
+        )
+        units = await self.api.ask_number(
+            f"SELL {symbol}",
+            prompt=f"Units to sell (1..{available}, Esc = ALL {available}):",
+            min_amount=1,
+            max_amount=available or 1,
+        )
+        task: dict[str, Any] = {"op": "sell", "symbol": symbol}
+        if units is not None and units < available:
+            task["units"] = units
+        self.ctx.queue.append(task)
+        qty_txt = str(task["units"]) if "units" in task else "ALL"
+        self.api.log(f"Queued sell {symbol} ({qty_txt}) (q={len(self.ctx.queue)})")
+
+    def enqueue_deliver(self, *_: Any, **__: Any) -> None:
+        self.ctx.queue.append({"op": "deliver"})
+        self.api.log(f"Queued deliver (q={len(self.ctx.queue)})")
+
+    async def refuel_on_arrival(self, *_: Any, **__: Any) -> None:
+        wp = self.api.current_waypoint
+        if wp is not None and any(
+            isinstance(t, dict) and str(t.get("symbol") or "") in {"MARKETPLACE", "FUEL_STATION"}
+            for t in wp.get("traits", [])
+        ):
+            await refuel_if_needed(self.api, min_ratio=0.95)
+
     # --- Generic states ---
 
     async def ready(self) -> str:
@@ -693,6 +791,92 @@ class SpaceTradersFSM(YamlFSM):
             self.ctx.scans += 1
             self.api.log(f"Refreshed intel at {target}")
         return "refresh"
+
+    async def executing(self) -> str | None:
+        queue: list[dict[str, Any]] = getattr(self.ctx, "queue", [])
+        if not queue:
+            return "empty"
+        task = queue.pop(0)
+        op = str(task.get("op") or "").lower()
+
+        if op == "goto":
+            wp_sym = str(task.get("wp") or "")
+            if not wp_sym:
+                return "step_done"
+            self.ctx.target = wp_sym
+            if self.api.waypoint_symbol == wp_sym:
+                await self.refuel_on_arrival()
+                return "step_done"
+            # Refuel before departing if current waypoint supports it
+            await self.refuel_on_arrival()
+            await navigate_with_recovery(self.api, wp_sym)
+            if self.in_transit():
+                return "wait_arrival"
+            if self.api.waypoint_symbol == wp_sym:
+                await self.refuel_on_arrival()
+            return "step_done"
+
+        if op == "sell":
+            symbol = str(task.get("symbol") or "")
+            if not symbol:
+                return "step_done"
+            if not await ensure_docked(self.api):
+                return "wait_arrival"
+            inv = list(self.api.ship.get("cargo", {}).get("inventory", []))
+            available = next(
+                (int(i.get("units") or 0) for i in inv if i.get("symbol") == symbol),
+                0,
+            )
+            if available <= 0:
+                self.api.log(f"No {symbol} in cargo to sell")
+                return "step_done"
+            req_units = task.get("units")
+            qty = min(available, int(req_units)) if req_units is not None else available
+            if qty > 0:
+                await self.api.sell(symbol, qty)
+                self.api.log(f"Sold {qty}x {symbol}")
+            return "step_done"
+
+        if op == "deliver":
+            if not await ensure_docked(self.api):
+                return "wait_arrival"
+            await self._deliver_all_for_contracts()
+            return "step_done"
+
+        self.api.log(f"Unknown queued op: {op!r}", level="WARN")
+        return "step_done"
+
+    async def _deliver_all_for_contracts(self) -> None:
+        inv_map = {
+            str(item.get("symbol") or ""): int(item.get("units") or 0)
+            for item in self.api.ship.get("cargo", {}).get("inventory", [])
+            if item.get("symbol")
+        }
+        wp_sym = self.api.waypoint_symbol
+        delivered_any = False
+        for contract in self.api.contracts:
+            if not contract.get("accepted") or contract.get("fulfilled"):
+                continue
+            contract_id = str(contract.get("id") or "")
+            if not contract_id:
+                continue
+            terms = contract.get("terms") or {}
+            for req in terms.get("deliver") or []:
+                if not isinstance(req, dict):
+                    continue
+                if wp_sym and str(req.get("destinationSymbol") or "") != wp_sym:
+                    continue
+                symbol = str(req.get("tradeSymbol") or "")
+                needed = int(req.get("unitsRequired") or 0) - int(req.get("unitsFulfilled") or 0)
+                have = inv_map.get(symbol, 0)
+                qty = min(needed, have)
+                if qty > 0:
+                    await self.api.deliver_contract(contract_id, symbol, qty)
+                    inv_map[symbol] = have - qty
+                    delivered_any = True
+                    self.api.log(f"Delivered {qty}x {symbol} ({contract_id[:8]})")
+        if not delivered_any:
+            self.api.log("Nothing deliverable at current waypoint")
 
     def _scout_targets(self) -> list[dict[str, Any]]:
         scout_traits = {"MARKETPLACE", "SHIPYARD"}

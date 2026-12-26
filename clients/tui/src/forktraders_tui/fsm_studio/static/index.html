@@ -1070,21 +1070,63 @@
     font-size: 11px;
     color: #bae6fd;
   }
-  .snippet-btn {
-    width: 100%;
-    text-align: left;
+  .helper-chip-grid {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+  }
+  .helper-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
     background: var(--bg-input);
     border: 1px solid var(--border-strong);
-    border-radius: var(--radius-sm);
-    padding: 6px 8px;
+    border-radius: 4px;
+    padding: 3px 7px;
     font-family: var(--font-mono);
-    font-size: 11px;
+    font-size: 10.5px;
+    line-height: 1.3;
     color: #d6e1f2;
     cursor: pointer;
-    margin-bottom: 5px;
-    transition: border-color 0.12s ease, background 0.12s ease;
+    transition: border-color 0.12s ease, background 0.12s ease, color 0.12s ease;
   }
-  .snippet-btn:hover { border-color: var(--accent-state); background: #141b28; }
+  .helper-chip:hover:not(:disabled) {
+    border-color: var(--accent-state);
+    background: #162033;
+    color: #f8fafc;
+  }
+  .helper-chip:disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
+  }
+  .helper-chip.di-chip {
+    color: var(--text-muted);
+    border-style: dashed;
+  }
+  .helper-chip.di-chip.active {
+    border-style: solid;
+    border-color: var(--accent-initial);
+    background: rgba(34, 197, 94, 0.16);
+    color: #86efac;
+    font-weight: 600;
+  }
+  .helper-chip.api-prop {
+    color: #bae6fd;
+  }
+  .helper-chip.api-method {
+    color: #c4b5fd;
+  }
+  .helper-chip.ctx-chip {
+    color: #fde68a;
+  }
+  .helper-sub-label {
+    font-size: 9.5px;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: var(--text-muted);
+    margin: 6px 0 4px;
+  }
+  .helper-sub-label:first-child { margin-top: 0; }
   .code-modal-foot {
     padding: 9px 16px;
     border-top: 1px solid var(--border);
@@ -2696,97 +2738,245 @@ function detectMethodRole(name) {
   return "hook";
 }
 
+const DI_INJECTABLE_PARAMS = [
+  "ship", "wp", "wps", "waypoints", "markets", "shipyards",
+  "constructions", "contracts", "agent", "ships",
+  "api", "client", "ctx", "lib", "proc", "store", "bus",
+];
+
+const QUICK_API_PROPS = [
+  "ship", "wp", "wps", "waypoints", "markets", "shipyards",
+  "constructions", "contracts", "agent", "ships",
+  "waypoint_symbol", "system_symbol",
+];
+
+const QUICK_API_METHODS = [
+  "orbit()", "dock()", "navigate(wp)", "warp(wp)", "jump(wp)", "patch_nav(mode)",
+  "refuel()", "extract()", "survey()", "siphon()",
+  "sell(sym, n)", "purchase(sym, n)", "deliver_contract(cid, sym, n)",
+  "ask_choice(title, opts)", "ask_number(title)",
+  "emit(sig, **data)", "switch_to(name)", "log(msg)", "sleep(sec)",
+];
+
+function findDefParamsSpan(source) {
+  const m = /^[ \t]*(?:async\s+)?def\s+[A-Za-z_]\w*\s*\(/m.exec(source || "");
+  if (!m) return null;
+  const openIdx = m.index + m[0].length - 1;
+  let depth = 0;
+  let quote = null;
+  for (let i = openIdx; i < source.length; i++) {
+    const ch = source[i];
+    if (quote) {
+      if (ch === "\\") { i++; continue; }
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === "'" || ch === '"') { quote = ch; continue; }
+    if (ch === "(" || ch === "[" || ch === "{") depth++;
+    else if (ch === ")" || ch === "]" || ch === "}") {
+      depth--;
+      if (depth === 0) {
+        return { openIdx, closeIdx: i, inner: source.slice(openIdx + 1, i) };
+      }
+    }
+  }
+  return null;
+}
+
+function splitTopLevelParams(inner) {
+  const parts = [];
+  let start = 0;
+  let depth = 0;
+  let quote = null;
+  for (let i = 0; i < inner.length; i++) {
+    const ch = inner[i];
+    if (quote) {
+      if (ch === "\\") { i++; continue; }
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === "'" || ch === '"') { quote = ch; continue; }
+    if (ch === "(" || ch === "[" || ch === "{") depth++;
+    else if (ch === ")" || ch === "]" || ch === "}") depth--;
+    else if (ch === "," && depth === 0) {
+      const chunk = inner.slice(start, i).trim();
+      if (chunk) parts.push(chunk);
+      start = i + 1;
+    }
+  }
+  const tail = inner.slice(start).trim();
+  if (tail) parts.push(tail);
+  return parts;
+}
+
+function extractParamName(chunk) {
+  const cleaned = chunk.replace(/^\*+/, "").trim();
+  const m = /^([A-Za-z_]\w*)/.exec(cleaned);
+  return m ? m[1] : "";
+}
+
+function getActiveDiParams(source) {
+  const span = findDefParamsSpan(source);
+  const active = new Set();
+  if (!span) return active;
+  for (const part of splitTopLevelParams(span.inner)) {
+    const name = extractParamName(part);
+    if (name) active.add(name);
+  }
+  return active;
+}
+
+function collectCtxKeys() {
+  const keys = new Set(["target", "leg", "surveys", "visited", "cycles", "scans", "queue"]);
+  const methods = (currentDoc && currentDoc.custom_methods) || {};
+  for (const m of Object.values(methods)) {
+    const src = (m && m.source) || "";
+    const re = /\b(?:self\.)?ctx\.([A-Za-z_]\w*)/g;
+    let match;
+    while ((match = re.exec(src)) !== null) {
+      keys.add(match[1]);
+    }
+  }
+  return Array.from(keys);
+}
+
 function renderCodeHelper(name, role) {
-  const roleInfo = {
-    guard: {
-      title: "Guardia [guard]",
-      sig: `def ${name}(self, ev=None) -> bool:`,
-      desc: "Decide se la transizione può scattare. Restituisce <code>True</code> o <code>False</code>. Deve essere veloce e senza side-effect pesanti.",
-      snippets: [
-        { label: "Controlla cargo libero", code: "    free = self.api.ship['cargo']['capacity'] - self.api.ship['cargo']['units']\n    return free <= 2" },
-        { label: "Controlla carburante %", code: "    fuel = self.api.ship.get('fuel', {})\n    return fuel.get('current', 0) < fuel.get('capacity', 0) * 0.5" },
-        { label: "Controlla chiave in ctx", code: "    return bool(getattr(self.ctx, 'target', None))" },
-      ],
-    },
-    hook: {
-      title: "Hook /pre o :post",
-      sig: `async def ${name}(self, ev=None) -> None:`,
-      desc: "Esegue un'azione durante la transizione (può essere <code>def</code> o <code>async def</code>). Utile per popolare <code>self.ctx</code> o chiedere input con <code>self.api.ask_*</code>.",
-      snippets: [
-        { label: "Imposta target in ctx", code: "    self.ctx.target = self.api.waypoint_symbol" },
-        { label: "Prompt scelta utente", code: "    val = await self.api.ask_choice('SCEGLI', [('a', 'Opzione A')])\n    if val:\n        self.ctx.choice = val" },
-        { label: "Log in [5] AUTO", code: "    self.api.log(f'hook {self.name}: ok')" },
-        { label: "Switch a un'altra FSM", code: "    await self.api.switch_to('auto_stack')" },
-      ],
-    },
-    state: {
-      title: "Stato custom",
-      sig: `async def ${name}(self) -> str | None:`,
-      desc: "Eseguito quando la macchina entra nello stato. Ritorna il <b>nome dell'evento</b> da sparare al termine (es. <code>'done'</code>), oppure <code>None</code> per restare in attesa di eventi esterni.",
-      snippets: [
-        { label: "Vola verso ctx.target", code: "    await self.api.navigate(self.ctx.target)\n    return None" },
-        { label: "Vai in orbita / dock", code: "    await self.api.orbit()\n    return 'done'" },
-        { label: "Attendi X secondi", code: "    await self.api.sleep(10.0)\n    return 'done'" },
-      ],
-    },
-  };
-  const info = roleInfo[role] || roleInfo.hook;
-  const ctxKeys = currentDoc && currentDoc.transitions
-    ? ["target", "leg", "surveys", "visited", "cycles", "scans", "queue"]
-    : [];
+  const ta = document.getElementById("codeModalTextarea");
+  const source = ta ? ta.value : "";
+  const activeParams = getActiveDiParams(source);
+  const ro = Boolean(currentDoc && currentDoc.readonly);
+  const disAttr = ro ? "disabled" : "";
+  const apiPrefix = activeParams.has("api") ? "api" : "self.api";
+  const ctxPrefix = activeParams.has("ctx") ? "ctx" : "self.ctx";
+  const ctxKeys = collectCtxKeys();
 
   document.getElementById("codeHelperPane").innerHTML = `
     <div>
-      <div class="helper-section-title">${info.title}</div>
+      <div class="helper-section-title">Dipendenze iniettabili (clicca per firma)</div>
       <div class="helper-card">
-        <div style="margin-bottom:6px;"><code>${escapeHtml(info.sig)}</code></div>
-        <div>${info.desc}</div>
+        <div class="helper-chip-grid" id="diChipGrid">
+          ${DI_INJECTABLE_PARAMS.map(p => {
+            const on = activeParams.has(p);
+            return `<button class="helper-chip di-chip${on ? " active" : ""}" type="button" data-di-param="${p}" aria-pressed="${on}" ${disAttr} onclick="toggleDiParam('${p}')">${p}</button>`;
+          }).join("")}
+        </div>
       </div>
     </div>
 
     <div>
-      <div class="helper-section-title">API rapide (self.api)</div>
-      <div class="helper-card" style="font-family:var(--font-mono);font-size:10.5px;line-height:1.65;">
-        <div><code>.ship</code> / <code>.waypoints</code> / <code>.markets</code></div>
-        <div><code>.contracts</code> / <code>.waypoint_symbol</code></div>
-        <div><code>.orbit()</code> · <code>.dock()</code> · <code>.navigate(wp)</code></div>
-        <div><code>.refuel()</code> · <code>.sell(sym, n)</code> · <code>.purchase(sym, n)</code></div>
-        <div><code>.deliver_contract(cid, sym, n)</code></div>
-        <div><code>.ask_choice(title, opts)</code> · <code>.ask_number(title)</code></div>
-        <div><code>.emit(sig, **data)</code> · <code>.switch_to(name)</code></div>
-        <div><code>.log(msg)</code> · <code>.sleep(sec)</code></div>
+      <div class="helper-section-title" id="apiHelperTitle">API rapide (${apiPrefix})</div>
+      <div class="helper-card">
+        <div class="helper-sub-label">Proprietà live</div>
+        <div class="helper-chip-grid">
+          ${QUICK_API_PROPS.map(prop => `
+            <button class="helper-chip api-prop" type="button" ${disAttr} onclick="insertApiHelper('${prop}')">.${prop}</button>
+          `).join("")}
+        </div>
+        <div class="helper-sub-label">Azioni</div>
+        <div class="helper-chip-grid">
+          ${QUICK_API_METHODS.map(meth => `
+            <button class="helper-chip api-method" type="button" ${disAttr} onclick="insertApiHelper('${meth.replace(/'/g, "\\'")}')">.${meth}</button>
+          `).join("")}
+        </div>
       </div>
     </div>
 
     <div>
-      <div class="helper-section-title">Chiavi condivise (self.ctx)</div>
-      <div class="helper-card" style="display:flex;flex-wrap:wrap;gap:5px;">
-        ${ctxKeys.map(k => `<code style="background:var(--bg-input);border:1px solid var(--border);padding:2px 6px;border-radius:4px;">${k}</code>`).join("")}
+      <div class="helper-section-title" id="ctxHelperTitle">Chiavi condivise (${ctxPrefix})</div>
+      <div class="helper-card">
+        <div class="helper-chip-grid">
+          ${ctxKeys.map(k => `
+            <button class="helper-chip ctx-chip" type="button" ${disAttr} onclick="insertCtxHelper('${k}')">.${k}</button>
+          `).join("")}
+        </div>
       </div>
-    </div>
-
-    <div>
-      <div class="helper-section-title">Snippet rapidi (clicca per inserire)</div>
-      ${info.snippets.map((s, i) => `
-        <button class="snippet-btn" type="button" onclick="insertCodeSnippet(${i}, '${role}')">+ ${s.label}</button>
-      `).join("")}
     </div>
   `;
-  window._currentCodeSnippets = info.snippets;
 }
 
-function insertCodeSnippet(idx) {
-  const sn = (window._currentCodeSnippets || [])[idx];
+function syncCodeHelperDiChips() {
   const ta = document.getElementById("codeModalTextarea");
-  if (!sn || !ta || ta.disabled) return;
+  if (!ta) return;
+  const activeParams = getActiveDiParams(ta.value);
+  document.querySelectorAll("#diChipGrid .di-chip").forEach((btn) => {
+    const p = btn.getAttribute("data-di-param");
+    const on = activeParams.has(p);
+    btn.classList.toggle("active", on);
+    btn.setAttribute("aria-pressed", String(on));
+  });
+  const apiTitle = document.getElementById("apiHelperTitle");
+  if (apiTitle) apiTitle.textContent = `API rapide (${activeParams.has("api") ? "api" : "self.api"})`;
+  const ctxTitle = document.getElementById("ctxHelperTitle");
+  if (ctxTitle) ctxTitle.textContent = `Chiavi condivise (${activeParams.has("ctx") ? "ctx" : "self.ctx"})`;
+}
+
+function toggleDiParam(paramName) {
+  const ta = document.getElementById("codeModalTextarea");
+  if (!ta || ta.disabled) return;
+  const src = ta.value;
+  const span = findDefParamsSpan(src);
+  if (!span) return;
+
+  const parts = splitTopLevelParams(span.inner);
+  const existingIdx = parts.findIndex(p => extractParamName(p) === paramName);
+  let nextParts;
+  if (existingIdx >= 0) {
+    nextParts = parts.filter((_, i) => i !== existingIdx);
+  } else {
+    // Insert before the first defaulted, `*`, `*args`, or `**kwargs` parameter to stay valid Python
+    let insertAt = parts.length;
+    for (let i = 0; i < parts.length; i++) {
+      const p = parts[i].trim();
+      if (p.startsWith("*") || p.includes("=")) {
+        insertAt = i;
+        break;
+      }
+    }
+    nextParts = [...parts.slice(0, insertAt), paramName, ...parts.slice(insertAt)];
+  }
+
+  const newInner = nextParts.join(", ");
+  const delta = newInner.length - span.inner.length;
+  const prevStart = ta.selectionStart || 0;
+  const prevEnd = ta.selectionEnd || 0;
+  ta.value = src.slice(0, span.openIdx + 1) + newInner + src.slice(span.closeIdx);
+  if (prevStart > span.closeIdx) {
+    ta.selectionStart = prevStart + delta;
+    ta.selectionEnd = prevEnd + delta;
+  } else {
+    const endOfSig = span.openIdx + 1 + newInner.length;
+    ta.selectionStart = ta.selectionEnd = endOfSig;
+  }
+  onCodeModalInput();
+  ta.focus();
+}
+
+function insertAtCursor(text) {
+  const ta = document.getElementById("codeModalTextarea");
+  if (!ta || ta.disabled) return;
   const start = ta.selectionStart || 0;
   const end = ta.selectionEnd || 0;
   const val = ta.value;
-  const prefix = start > 0 && val[start - 1] !== "\n" ? "\n" : "";
-  ta.value = val.slice(0, start) + prefix + sn.code + "\n" + val.slice(end);
-  ta.selectionStart = ta.selectionEnd = start + prefix.length + sn.code.length + 1;
+  ta.value = val.slice(0, start) + text + val.slice(end);
+  ta.selectionStart = ta.selectionEnd = start + text.length;
   onCodeModalInput();
   ta.focus();
+}
+
+function insertApiHelper(expr) {
+  const ta = document.getElementById("codeModalTextarea");
+  if (!ta || ta.disabled) return;
+  const active = getActiveDiParams(ta.value);
+  const prefix = active.has("api") ? "api." : "self.api.";
+  insertAtCursor(prefix + expr);
+}
+
+function insertCtxHelper(key) {
+  const ta = document.getElementById("codeModalTextarea");
+  if (!ta || ta.disabled) return;
+  const active = getActiveDiParams(ta.value);
+  const prefix = active.has("ctx") ? "ctx." : "self.ctx.";
+  insertAtCursor(prefix + key);
 }
 
 function openCodeModal(name) {
@@ -2855,6 +3045,7 @@ function onCodeModalInput() {
   if (!codeModalMethod || !currentDoc || currentDoc.readonly) return;
   const ta = document.getElementById("codeModalTextarea");
   syncCodeModalHighlight();
+  syncCodeHelperDiChips();
   updateMethodSource(codeModalMethod, ta.value);
   setTimeout(updateCodeModalStatus, 360);
 }

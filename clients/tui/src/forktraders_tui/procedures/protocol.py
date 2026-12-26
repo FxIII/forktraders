@@ -10,8 +10,9 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
+
+from box import Box, BoxList
 
 from forktraders_tui.events import (
     AgentUpdated,
@@ -70,7 +71,7 @@ class ProcedureContext:
         job_claimer: Callable[[str, str], bool] | None = None,
         job_releaser: Callable[[str, str], None] | None = None,
         prompt_handler: Callable[[str, dict[str, Any]], Awaitable[Any]] | None = None,
-        ship_ctx: SimpleNamespace | None = None,
+        ship_ctx: Box | None = None,
         switcher: Callable[..., Awaitable[None]] | None = None,
     ) -> None:
         self.ship_symbol = ship_symbol
@@ -82,13 +83,13 @@ class ProcedureContext:
         self._job_claimer = job_claimer
         self._job_releaser = job_releaser
         self._prompt_handler = prompt_handler
-        self._ship_ctx = ship_ctx if ship_ctx is not None else SimpleNamespace()
+        self._ship_ctx = ship_ctx if ship_ctx is not None else Box(default_box=True)
         self._switcher = switcher
         self.logs: deque[tuple[str, str, str]] = deque(maxlen=60)
 
     @property
-    def ctx(self) -> SimpleNamespace:
-        """Persistent per-ship shared context surviving procedure switches."""
+    def ctx(self) -> Box:
+        """Persistent per-ship shared Box(default_box=True) context surviving switches."""
         return self._ship_ctx
 
     async def switch_to(
@@ -104,46 +105,46 @@ class ProcedureContext:
 
     @property
     def ship(self) -> dict[str, Any]:
-        """Current state dictionary for the bound ship."""
-        return self._store.ships.get(self.ship_symbol, {})
+        """Current state dictionary (Box-wrapped) for the bound ship."""
+        return Box(self._store.ships.get(self.ship_symbol, {}))
 
     @property
     def ships(self) -> dict[str, dict[str, Any]]:
-        """Read-only view of all ships known to the store."""
-        return self._store.ships
+        """Read-only Box-wrapped view of all ships known to the store."""
+        return Box(self._store.ships)
 
     @property
     def agent(self) -> dict[str, Any]:
-        """Current authenticated agent dictionary."""
-        return self._store.agent
+        """Current authenticated agent dictionary (Box-wrapped)."""
+        return Box(self._store.agent)
 
     @property
     def waypoints(self) -> list[dict[str, Any]]:
-        """Waypoints in the bound ship's current system."""
+        """Waypoints (BoxList-wrapped) in the bound ship's current system."""
         system_symbol = self.ship.get("nav", {}).get("systemSymbol", "")
         if not isinstance(system_symbol, str) or not system_symbol:
-            return []
-        return self._store.waypoints.get(system_symbol, [])
+            return BoxList([])
+        return BoxList(self._store.waypoints.get(system_symbol, []))
 
     @property
     def markets(self) -> dict[str, dict[str, Any]]:
-        """Cached market payloads keyed by waypoint symbol."""
-        return self._store.markets
+        """Cached market payloads (Box-wrapped) keyed by waypoint symbol."""
+        return Box(self._store.markets)
 
     @property
     def shipyards(self) -> dict[str, dict[str, Any]]:
-        """Cached shipyard payloads keyed by waypoint symbol."""
-        return self._store.shipyards
+        """Cached shipyard payloads (Box-wrapped) keyed by waypoint symbol."""
+        return Box(self._store.shipyards)
 
     @property
     def constructions(self) -> dict[str, dict[str, Any]]:
-        """Cached construction site payloads keyed by waypoint symbol."""
-        return self._store.constructions
+        """Cached construction site payloads (Box-wrapped) keyed by waypoint symbol."""
+        return Box(self._store.constructions)
 
     @property
     def contracts(self) -> list[dict[str, Any]]:
-        """Cached agent contracts list."""
-        return self._store.contracts
+        """Cached agent contracts list (BoxList-wrapped)."""
+        return BoxList(self._store.contracts)
 
     @property
     def waypoint_symbol(self) -> str:
@@ -462,7 +463,7 @@ class ProcedureRunner:
         self._store = store
         self._event_bus = event_bus
         self._entries: dict[str, _ProcedureEntry] = {}
-        self._ship_contexts: dict[str, SimpleNamespace] = {}
+        self._ship_contexts: dict[str, Box] = {}
         self._claimed_jobs: dict[str, str] = {}
         self._prompt_handler: Callable[[str, dict[str, Any]], Awaitable[Any]] | None = None
         self._unsubscribers = [
@@ -470,11 +471,11 @@ class ProcedureRunner:
             for event_type in _ROUTED_EVENTS
         ]
 
-    def ship_ctx(self, ship_symbol: str) -> SimpleNamespace:
-        """Return the persistent shared `SimpleNamespace` context for `ship_symbol`."""
+    def ship_ctx(self, ship_symbol: str) -> Box:
+        """Return the persistent shared `Box(default_box=True)` context for `ship_symbol`."""
         ctx = self._ship_contexts.get(ship_symbol)
         if ctx is None:
-            ctx = SimpleNamespace()
+            ctx = Box(default_box=True)
             self._ship_contexts[ship_symbol] = ctx
         return ctx
 

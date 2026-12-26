@@ -364,6 +364,7 @@ version = "0.1.0"
 source = { editable = "clients/tui" }
 dependencies = [
     { name = "httpx" },
+    { name = "python-box" },
     { name = "python-socketio", extra = ["asyncio-client"] },
     { name = "pyyaml" },
     { name = "textual" },
@@ -372,6 +373,7 @@ dependencies = [
 [package.metadata]
 requires-dist = [
     { name = "httpx", specifier = ">=0.28.0" },
+    { name = "python-box", specifier = ">=7.0" },
     { name = "python-socketio", extras = ["asyncio-client"], specifier = ">=5.12.0" },
     { name = "pyyaml", specifier = ">=6.0" },
     { name = "textual", specifier = ">=1.0.0" },
@@ -937,6 +939,21 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/2c/de/80724f9b5b9eca1a654179cae6edc51aaa0a355a9834a736e2a188b91780/pytest_asyncio-1.5.0.tar.gz", hash = "sha256:92c8fa83ca419fd0d4bd6a34df6520dae435841d3733c319343249492adf37f7", size = 146227 }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/27/2d/e600d8f47597a803641704aba367c7266cd621f86561ec36da9888f160ec/pytest_asyncio-1.5.0-py3-none-any.whl", hash = "sha256:557f255ee03cc84f84a8d5f438bc9c6e0f714bf86970ae743c7ecb5a38d7e07d", size = 17215 },
+]
+
+[[package]]
+name = "python-box"
+version = "8.3.0"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/21/80/1ab11907a936fe5adb7c1e10457a92819201e3d22856508597eaa5202d8a/python_box-8.3.0.tar.gz", hash = "sha256:c17d284cc09d9e1c5fbcb63a0a64b3199a8dcb07c301cb873ed14ccd1a9cd893", size = 138583 }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/71/f0/798a3c8fc3c6fc44a4d7bea6f58e615c56a6f4c3b91bb116fa14e887b98b/python_box-8.3.0-cp314-cp314-macosx_10_15_universal2.whl", hash = "sha256:d928a724feac23417f59e8c82f4292676376488fca5f93d801437e7062cb734a", size = 3139516 },
+    { url = "https://files.pythonhosted.org/packages/8e/28/69d4e7188c1dffca19aa05a93026e081b161c693800179b30dc7da4786ec/python_box-8.3.0-cp314-cp314-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:5075c2608ed5af28f319d538501ffd747f037a5a54caf812d6f4463d8aba27b4", size = 7313466 },
+    { url = "https://files.pythonhosted.org/packages/0b/7b/e3ba549042bb49899c0da16343a79288a26d128e1ca9f51db8a965d57ebe/python_box-8.3.0-cp314-cp314-win_amd64.whl", hash = "sha256:be76cc51e12f7a83aa14f507717d8a2748e0af2773fa0c8b5a0a9ecfb7787da5", size = 2133011 },
+    { url = "https://files.pythonhosted.org/packages/38/98/bc99b47a0cd1f1fa5f4f663d8174c31d3a1c050de4c8c6623b5608f689d3/python_box-8.3.0-cp315-cp315-macosx_10_15_universal2.whl", hash = "sha256:40f495d2199ebc0865af99f2b07418c145d6ee091df559b159f50e87e9296c2d", size = 3134275 },
+    { url = "https://files.pythonhosted.org/packages/a7/d0/b2dc3cc29ae2abbf1e300f196c100669d774687f826f0094bd6c39adaee2/python_box-8.3.0-cp315-cp315-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:6dbff9b1f6e2b463c448476aaf0294a056f0defcc7f3d6ffdca298e0cc78b757", size = 7353787 },
+    { url = "https://files.pythonhosted.org/packages/84/bb/cf7370b9ba959fade06f2bcb0ca91fb49d520d62fad724e567c1844f207c/python_box-8.3.0-cp315-cp315-win_amd64.whl", hash = "sha256:238340cac8658174f66f683c7b4b15aa2dd5ca03c392a55ad45bb5f1af186827", size = 2129596 },
+    { url = "https://files.pythonhosted.org/packages/9a/4c/76d9bcaa7e3ec982f70e3e4b609928b95dfb530f66d0962d7709f92545a7/python_box-8.3.0-py3-none-any.whl", hash = "sha256:e1addf61a0fb10e1b94c4e332e5903584ac17b657f91dcb73a5d72c862ff6ce1", size = 51237 },
 ]
 
 [[package]]

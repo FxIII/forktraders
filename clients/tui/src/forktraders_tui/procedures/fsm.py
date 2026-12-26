@@ -8,8 +8,9 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 import inspect
 import re
-from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
+
+from box import Box
 
 import yaml
 
@@ -267,7 +268,7 @@ class YamlFSM:
 
         self.initial: str = str(descr.get("initial") or "idle")
         self.current: str = self.initial
-        self.ctx: SimpleNamespace = SimpleNamespace()
+        self.ctx: Box = Box(default_box=True)
         self.ev: LocalEventEmitter = LocalEventEmitter()
         self.history: deque[FsmHistoryEntry] = deque(maxlen=50)
         self.last_error: str | None = None
@@ -331,6 +332,8 @@ class YamlFSM:
 
     def context_snapshot(self) -> dict[str, Any]:
         """Return a shallow dict of `self.ctx` attributes for UI display."""
+        if isinstance(self.ctx, Box):
+            return self.ctx.to_dict()
         return dict(vars(self.ctx))
 
     # --- ShipProcedure lifecycle ---
@@ -524,7 +527,10 @@ class SpaceTradersFSM(YamlFSM):
             "queue": [],
         }
         for key, value in defaults.items():
-            if not hasattr(self.ctx, key):
+            if isinstance(self.ctx, Box):
+                if key not in self.ctx:
+                    self.ctx[key] = value
+            elif not hasattr(self.ctx, key):
                 setattr(self.ctx, key, value)
         self.api.log(f"{self.name} attached")
 
@@ -830,7 +836,7 @@ class SpaceTradersFSM(YamlFSM):
             if available <= 0:
                 self.api.log(f"No {symbol} in cargo to sell")
                 return "step_done"
-            req_units = task.get("units")
+            req_units = task["units"] if "units" in task else None
             qty = min(available, int(req_units)) if req_units is not None else available
             if qty > 0:
                 await self.api.sell(symbol, qty)

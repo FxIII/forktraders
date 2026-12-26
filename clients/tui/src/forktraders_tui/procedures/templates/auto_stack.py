@@ -234,7 +234,7 @@ class AutoStack(SpaceTradersFSM):
             if available <= 0:
                 self.api.log(f"[autostack] No {symbol} to sell")
                 return "step_done"
-            req_units = task.get("units")
+            req_units = task["units"] if "units" in task else None
             qty = min(available, int(req_units)) if req_units is not None else available
             if qty > 0:
                 await self.api.sell(symbol, qty)

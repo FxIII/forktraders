@@ -209,8 +209,9 @@ async def test_procedure_context_params_and_scheduled_cancellation() -> None:
     await runner.attach("SHIP-1", proc, params={"target": "SYS-AST2"})
     entry = runner._entries["SHIP-1"]
     assert entry.context.params == {"target": "SYS-AST2"}
-    assert entry.context.ships is store.ships
-    assert entry.context.markets is store.markets
+    assert entry.context.ships == store.ships
+    assert entry.context.ship.nav.systemSymbol == "SYS"
+    assert entry.context.markets == store.markets
 
     entry.context.schedule_after(0.5, _cb)
     assert len(entry.context._scheduled_tasks) == 1

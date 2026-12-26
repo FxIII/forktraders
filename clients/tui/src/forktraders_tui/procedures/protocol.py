@@ -12,7 +12,9 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
-from box import Box, BoxList
+from box import Box
+
+from forktraders_tui.query import QueryList, wrap_box
 
 from forktraders_tui.events import (
     AgentUpdated,
@@ -105,51 +107,51 @@ class ProcedureContext:
 
     @property
     def ship(self) -> dict[str, Any]:
-        """Current state dictionary (Box-wrapped) for the bound ship."""
-        return Box(self._store.ships.get(self.ship_symbol, {}))
+        """Current state dictionary (Box/QueryList-wrapped) for the bound ship."""
+        return wrap_box(self._store.ships.get(self.ship_symbol, {}))
 
     @property
     def ships(self) -> dict[str, dict[str, Any]]:
-        """Read-only Box-wrapped view of all ships known to the store."""
-        return Box(self._store.ships)
+        """Read-only Box/QueryList-wrapped view of all ships known to the store."""
+        return wrap_box(self._store.ships)
 
     @property
     def agent(self) -> dict[str, Any]:
-        """Current authenticated agent dictionary (Box-wrapped)."""
-        return Box(self._store.agent)
+        """Current authenticated agent dictionary (Box/QueryList-wrapped)."""
+        return wrap_box(self._store.agent)
 
     @property
     def waypoints(self) -> list[dict[str, Any]]:
-        """Waypoints (BoxList-wrapped) in the bound ship's current system."""
+        """Waypoints (QueryList-wrapped) in the bound ship's current system."""
         system_symbol = self.ship.get("nav", {}).get("systemSymbol", "")
         if not isinstance(system_symbol, str) or not system_symbol:
-            return BoxList([])
-        return BoxList(self._store.waypoints.get(system_symbol, []))
+            return QueryList([])
+        return wrap_box(self._store.waypoints.get(system_symbol, []))
 
     @property
     def all_waypoints(self) -> dict[str, list[dict[str, Any]]]:
-        """All cached waypoints across systems (Box-wrapped, keyed by system symbol)."""
-        return Box(self._store.waypoints)
+        """All cached waypoints across systems (Box/QueryList-wrapped, keyed by system symbol)."""
+        return wrap_box(self._store.waypoints)
 
     @property
     def markets(self) -> dict[str, dict[str, Any]]:
-        """Cached market payloads (Box-wrapped) keyed by waypoint symbol."""
-        return Box(self._store.markets)
+        """Cached market payloads (Box/QueryList-wrapped) keyed by waypoint symbol."""
+        return wrap_box(self._store.markets)
 
     @property
     def shipyards(self) -> dict[str, dict[str, Any]]:
-        """Cached shipyard payloads (Box-wrapped) keyed by waypoint symbol."""
-        return Box(self._store.shipyards)
+        """Cached shipyard payloads (Box/QueryList-wrapped) keyed by waypoint symbol."""
+        return wrap_box(self._store.shipyards)
 
     @property
     def constructions(self) -> dict[str, dict[str, Any]]:
-        """Cached construction site payloads (Box-wrapped) keyed by waypoint symbol."""
-        return Box(self._store.constructions)
+        """Cached construction site payloads (Box/QueryList-wrapped) keyed by waypoint symbol."""
+        return wrap_box(self._store.constructions)
 
     @property
     def contracts(self) -> list[dict[str, Any]]:
-        """Cached agent contracts list (BoxList-wrapped)."""
-        return BoxList(self._store.contracts)
+        """Cached agent contracts list (QueryList-wrapped)."""
+        return wrap_box(self._store.contracts)
 
     @property
     def waypoint_symbol(self) -> str:

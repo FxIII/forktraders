@@ -139,6 +139,14 @@ async def test_repl_tab_focus_escape_and_tab_switch() -> None:
             1,
         )
 
+        # QueryList works on wrapped ship.cargo.inventory and proc.api.waypoints
+        inp.load_text(
+            "ctx.q = (type(ship.cargo.inventory).__name__, self.api.waypoints.where(type='ASTEROID').symbol.to_list())"
+        )
+        await pilot.press("enter")
+        await pilot.pause(0.05)
+        assert tuple(app.procedure_runner.ship_ctx("PROBE-1").q) == ("QueryList", ["X1-TEST-A1"])
+
         # reset() clears user-defined variables that shadowed globals
         inp.load_text("custom_var = 99")
         await pilot.press("enter")

@@ -21,6 +21,7 @@ from textual.message import Message
 from textual.widgets import RichLog, Static, TextArea
 
 from forktraders_tui.procedures import lib as proc_lib
+from forktraders_tui.query import QueryList, wrap_box
 
 
 def _collect_top_level_names(body: list[ast.stmt]) -> list[str]:
@@ -125,17 +126,6 @@ async def execute_repl_code(
     return (has_value, result, stdout_buf.getvalue(), stderr_buf.getvalue())
 
 
-def _wrap_box(value: Any) -> Any:
-    """Wrap plain dict/list values with python-box for attribute access."""
-    if isinstance(value, (Box, BoxList)):
-        return value
-    if isinstance(value, dict):
-        return Box(value)
-    if isinstance(value, list):
-        return BoxList(value)
-    return value
-
-
 def _format_value(value: Any) -> str:
     display = value
     if isinstance(value, Box):
@@ -201,6 +191,8 @@ class ReplView(Vertical):
         return {
             "Box": Box,
             "BoxList": BoxList,
+            "QueryList": QueryList,
+            "wrap_box": wrap_box,
             "asyncio": asyncio,
             "json": json,
             "pprint": pprint.pprint,
@@ -290,7 +282,7 @@ class ReplView(Vertical):
         if self._context_provider is not None:
             fresh = self._context_provider()
             dynamic_keys = set(fresh.keys())
-            ns.update({k: _wrap_box(v) for k, v in fresh.items()})
+            ns.update({k: wrap_box(v) for k, v in fresh.items()})
         ns["_dynamic_keys"] = dynamic_keys
         return ns
 

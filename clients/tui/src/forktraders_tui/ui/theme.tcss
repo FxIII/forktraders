@@ -588,3 +588,61 @@ ModalScreen {
     height: 1fr;
     padding: 0 1;
 }
+
+/* [6] REPL view */
+#repl-view {
+    height: 1fr;
+    border: solid $border-dim;
+    background: $bg-screen;
+    padding: 0;
+}
+
+#repl-header {
+    height: 1;
+    width: 100%;
+    padding: 0 1;
+    background: $bg-panel;
+    color: $fg-amber;
+    border-bottom: solid $border-dim;
+}
+
+#repl-log {
+    height: 1fr;
+    padding: 0 1;
+    background: $bg-screen;
+    color: $fg-text;
+}
+
+#repl-input-row {
+    height: auto;
+    min-height: 3;
+    max-height: 10;
+    width: 100%;
+    background: $bg-panel;
+    border-top: solid $border-dim;
+    align-vertical: top;
+    padding: 0 1;
+}
+
+#repl-prompt {
+    width: auto;
+    color: $fg-green;
+    text-style: bold;
+    padding-top: 0;
+}
+
+#repl-input {
+    width: 1fr;
+    height: auto;
+    min-height: 1;
+    max-height: 8;
+    border: none;
+    background: $bg-panel;
+    color: $fg-green;
+    padding: 0 1;
+}
+
+#repl-input:focus {
+    border: none;
+    background: $bg-panel-alt;
+}

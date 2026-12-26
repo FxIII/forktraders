@@ -13,7 +13,7 @@ from textual.binding import Binding
 from textual.containers import Horizontal, Vertical
 from textual.css.query import NoMatches
 from textual.screen import Screen
-from textual.widgets import Button, ContentSwitcher, DataTable, Footer, Input, Static
+from textual.widgets import Button, ContentSwitcher, DataTable, Footer, Input, Static, TextArea
 
 from forktraders_tui.client import ApiError, SocketIOClient, SpaceTradersClient
 from forktraders_tui.config import ProfileStore, TuiProfile, default_cache_path
@@ -50,6 +50,7 @@ from forktraders_tui.ui.widgets.contract_view import ContractView
 from forktraders_tui.ui.widgets.fleet_roster import FleetRoster
 from forktraders_tui.ui.widgets.header_bar import HeaderBar
 from forktraders_tui.ui.widgets.market_view import MarketView
+from forktraders_tui.ui.widgets.repl_view import ReplView
 from forktraders_tui.ui.widgets.sector_radar import SectorRadar
 from forktraders_tui.ui.widgets.ship_bridge import ShipBridge
 from forktraders_tui.ui.widgets.shipyard_view import ShipyardView
@@ -60,6 +61,7 @@ _TAB_BUTTONS: tuple[tuple[str, str, str], ...] = (
     ("contract-view", "tab-contracts", "[3] CONTRACTS"),
     ("shipyard-view", "tab-shipyard", "[4] SHIPYARD & FIT"),
     ("auto-view", "tab-auto", "[5] AUTO"),
+    ("repl-view", "tab-repl", "[6] REPL"),
 )
 
 _TAB_IDS_BY_BUTTON: dict[str, str] = {btn_id: tab_id for tab_id, btn_id, _ in _TAB_BUTTONS}
@@ -70,6 +72,7 @@ _TAB_KEYS: dict[str, str] = {
     "3": "contract-view",
     "4": "shipyard-view",
     "5": "auto-view",
+    "6": "repl-view",
 }
 
 _HINT_LETTERS = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
@@ -84,6 +87,7 @@ _IDLE_BAR_HINTS: dict[str, str] = {
     "contract-view": "IDLE [CONTRACTS] | [g] Negotiate  [v] Accept  [l] Deliver  [h] Fulfill  [u] Supply  [f] Fleet  [Space] Pag",
     "shipyard-view": "IDLE [SHIPYARD] | [b] Buy  [h] Repair  [v] Quotes  [X] Scrap  [i] Install  [u] Remove  [f] Fleet",
     "auto-view": "IDLE [AUTO] | [a] Attach/Edit  [D] Detach  [f] Fleet  + active FSM keys  (Studio :8765)",
+    "repl-view": "REPL | Esc: esci dall'input (poi [1-5] cambia tab)  Enter/i: scrivi  ↑↓: storia  Ctrl+L: pulisci",
 }
 
 _COMMS_EVENT_TYPES = (
@@ -129,6 +133,7 @@ class ForkTradersTuiApp(App[None]):
         Binding("3", "switch_tab('contract-view')", "Contracts"),
         Binding("4", "switch_tab('shipyard-view')", "Shipyard"),
         Binding("5", "switch_tab('auto-view')", "Auto"),
+        Binding("6", "switch_tab('repl-view')", "REPL"),
         Binding("ctrl+r", "refresh_all", "Refresh"),
         Binding("q", "quit", "Quit"),
         Binding("[", "cycle_ship(-1)", "Prev Ship", show=False),
@@ -234,6 +239,7 @@ class ForkTradersTuiApp(App[None]):
                 yield ContractView(id="contract-view")
                 yield ShipyardView(id="shipyard-view")
                 yield AutoView(id="auto-view")
+                yield ReplView(id="repl-view", context_provider=self._build_repl_context)
         yield CommsLog(id="comms-log")
         yield Static(_IDLE_BAR_HINTS["ops-view"], id="command-bar", markup=False)
         yield Footer()
@@ -576,19 +582,54 @@ class ForkTradersTuiApp(App[None]):
                     paused=paused,
                     logs=logs,
                 )
+            elif self._active_tab == "repl-view":
+                base.query_one("#repl-view", ReplView).refresh_header()
         except NoMatches:
             return
+
+    def _build_repl_context(self) -> dict[str, Any]:
+        ship_sym = self.store.selected_ship_symbol or ""
+        ship = self.store.ships.get(ship_sym) if ship_sym else None
+        wp_sym = ship.get("nav", {}).get("waypointSymbol") if isinstance(ship, dict) else None
+        sys_sym = _system_from_waypoint(wp_sym)
+        sys_waypoints = self.store.waypoints.get(sys_sym, []) if sys_sym else []
+        wp = (
+            next((w for w in sys_waypoints if w.get("symbol") == wp_sym), None)
+            if wp_sym
+            else None
+        )
+        proc = self.procedure_runner.get_procedure(ship_sym) if ship_sym else None
+        ctx = self.procedure_runner.ship_ctx(ship_sym) if ship_sym else None
+        return {
+            "ship": ship,
+            "wp": wp,
+            "proc": proc,
+            "ctx": ctx,
+            "api": self.client,
+            "store": self.store,
+            "ships": self.store.ships,
+            "waypoints": self.store.waypoints,
+            "markets": self.store.markets,
+            "contracts": self.store.contracts,
+            "runner": self.procedure_runner,
+            "bus": self.event_bus,
+        }
 
     # ------------------------------------------------------------------
     # Navigation & keybinding actions
     # ------------------------------------------------------------------
 
     def action_switch_tab(self, tab_id: str) -> None:
-        if isinstance(self.focused, Input):
+        if isinstance(self.focused, (Input, TextArea)):
             return
+        self._switch_tab(tab_id)
+
+    def _switch_tab(self, tab_id: str) -> None:
         base = self._base_screen()
         if base is None:
             return
+        if tab_id != "repl-view" and isinstance(self.focused, TextArea):
+            self.set_focus(None)
         self._cancel_chord(update_bar=False)
         self._active_tab = tab_id
         base.query_one("#right-pane", ContentSwitcher).current = tab_id
@@ -602,6 +643,13 @@ class ForkTradersTuiApp(App[None]):
 
         self._update_command_bar()
         self.call_after_refresh(self._refresh_all_views)
+        if tab_id == "repl-view":
+            try:
+                repl = base.query_one("#repl-view", ReplView)
+                repl.refresh_header()
+                self.call_after_refresh(repl.focus_input)
+            except NoMatches:
+                pass
 
         wp_sym = self._active_waypoint_symbol()
         sys_sym = _system_from_waypoint(wp_sym)
@@ -631,7 +679,7 @@ class ForkTradersTuiApp(App[None]):
         self._refresh_all_views()
 
     def action_cycle_ship(self, delta: int) -> None:
-        if isinstance(self.focused, Input):
+        if isinstance(self.focused, (Input, TextArea)):
             return
         symbols = list(self.store.ships.keys())
         if not symbols:
@@ -642,7 +690,7 @@ class ForkTradersTuiApp(App[None]):
         self.on_fleet_roster_ship_selected(FleetRoster.ShipSelected(next_sym))
 
     def action_bridge_cmd(self, command: str) -> None:
-        if isinstance(self.focused, Input):
+        if isinstance(self.focused, (Input, TextArea)):
             return
         if self._active_tab == "auto-view" and command != "procedure":
             return
@@ -659,7 +707,7 @@ class ForkTradersTuiApp(App[None]):
         btn_id = event.button.id or ""
         if btn_id in _TAB_IDS_BY_BUTTON:
             event.stop()
-            self.action_switch_tab(_TAB_IDS_BY_BUTTON[btn_id])
+            self._switch_tab(_TAB_IDS_BY_BUTTON[btn_id])
 
     # ------------------------------------------------------------------
     # Key-chord controller & command bar
@@ -835,7 +883,7 @@ class ForkTradersTuiApp(App[None]):
     def on_key(self, event: events.Key) -> None:
         if len(self.screen_stack) > 1:
             return
-        if isinstance(self.focused, Input):
+        if isinstance(self.focused, (Input, TextArea)):
             return
         if event.key.startswith("ctrl+"):
             return

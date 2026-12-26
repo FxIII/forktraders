@@ -108,13 +108,23 @@ class AutoView(Vertical):
             return
 
         ship_sym = str(ship.get("symbol") or "?")
-        if procedure is None:
-            header.update(f"[5] AUTO // {ship_sym} // MANUAL (NO PROCEDURE)")
+        if procedure is None or getattr(procedure, "passive", False):
+            header.update(f"[5] AUTO // {ship_sym} // MANUAL")
             states_bar.update("[#4a7360]Press [a] to attach a procedure or open the editor.[/#4a7360]")
             self._sync_action_buttons([])
             ctx_table.clear()
-            history_view.update("No procedure attached.")
-            log_view.update("")
+            snap_fn = getattr(procedure, "context_snapshot", None) if procedure is not None else None
+            snap = snap_fn() if callable(snap_fn) else {}
+            if snap:
+                for k, v in snap.items():
+                    ctx_table.add_row(str(k), _format_ctx_value(v))
+            else:
+                ctx_table.add_row("-", "(empty)")
+            history_view.update("Manual control (no active automation).")
+            log_lines = [
+                f"{ts} [{lvl}] {msg}" for ts, lvl, msg in (logs or [])[-12:]
+            ]
+            log_view.update("\n".join(log_lines) if log_lines else "")
             return
 
         proc_name = str(getattr(procedure, "name", "procedure"))

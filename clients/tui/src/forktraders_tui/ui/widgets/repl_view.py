@@ -190,7 +190,15 @@ class ReplView(Vertical):
     ) -> None:
         super().__init__(id=id)
         self._context_provider = context_provider
-        self._user_ns: dict[str, Any] = {
+        self._user_ns: dict[str, Any] = self._default_user_ns()
+        self._reset_requested: bool = False
+        self._history: list[str] = []
+        self._history_index: int | None = None
+        self._draft: str = ""
+        self._running: bool = False
+
+    def _default_user_ns(self) -> dict[str, Any]:
+        return {
             "Box": Box,
             "BoxList": BoxList,
             "asyncio": asyncio,
@@ -198,11 +206,14 @@ class ReplView(Vertical):
             "pprint": pprint.pprint,
             "pformat": pprint.pformat,
             "lib": proc_lib,
+            "reset": self.reset_namespace,
         }
-        self._history: list[str] = []
-        self._history_index: int | None = None
-        self._draft: str = ""
-        self._running: bool = False
+
+    def reset_namespace(self) -> str:
+        """Clear user-defined variables in the REPL namespace."""
+        self._user_ns = self._default_user_ns()
+        self._reset_requested = True
+        return "REPL namespace reset."
 
     def compose(self) -> ComposeResult:
         yield Static("REPL // ready", id="repl-header", markup=False)
@@ -231,11 +242,11 @@ class ReplView(Vertical):
             return
         log.write("ForkTraders Python REPL (top-level await enabled)")
         log.write(
-            "Globals (Box-wrapped dict/list): ship, wp, ships, waypoints, markets, contracts | "
-            "live: proc, ctx, api, store, runner, bus, lib, Box"
+            "Globals (Box-wrapped): ship, wp, agent, ships, waypoints, markets, shipyards, "
+            "constructions, contracts | live: proc, ctx, api, store, runner, bus, lib, Box, reset()"
         )
         log.write(
-            "Focus: Esc esce dall'input (poi 1-5 cambia tab) | Enter esegue | "
+            "Focus: Esc esce dall'input (poi 1-6 cambia tab) | Enter esegue | "
             "Shift+Enter o Ctrl+J a capo | ↑↓ storia"
         )
         log.write("-" * 72)
@@ -255,7 +266,7 @@ class ReplView(Vertical):
         mode = "RUN" if self._running else "IDLE"
         header.update(
             f"REPL [{mode}] | ship={ship_sym}  wp={wp_sym}  proc={proc_name}  "
-            "| Enter: run  Shift+Enter/Ctrl+J: newline  Esc: cmd mode  1-5: tab  Ctrl+L: clear"
+            "| Enter: run  Shift+Enter/Ctrl+J: newline  Esc: cmd mode  1-6: tab  Ctrl+L: clear"
         )
 
     def focus_input(self) -> None:
@@ -311,11 +322,13 @@ class ReplView(Vertical):
         self._draft = ""
 
         self._running = True
+        self._reset_requested = False
         self.refresh_header()
         exec_ns = self._build_exec_namespace()
         try:
             has_value, value, out_text, err_text = await execute_repl_code(snippet, exec_ns)
-            self._persist_namespace(exec_ns)
+            if not self._reset_requested:
+                self._persist_namespace(exec_ns)
             if out_text:
                 for line in out_text.rstrip("\n").splitlines():
                     log.write(line)

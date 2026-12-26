@@ -127,6 +127,11 @@ class ProcedureContext:
         return BoxList(self._store.waypoints.get(system_symbol, []))
 
     @property
+    def all_waypoints(self) -> dict[str, list[dict[str, Any]]]:
+        """All cached waypoints across systems (Box-wrapped, keyed by system symbol)."""
+        return Box(self._store.waypoints)
+
+    @property
     def markets(self) -> dict[str, dict[str, Any]]:
         """Cached market payloads (Box-wrapped) keyed by waypoint symbol."""
         return Box(self._store.markets)
@@ -445,14 +450,50 @@ class ShipProcedure(Protocol):
     async def on_stop(self, ctx: ProcedureContext) -> None: ...
 
 
+class ManualProcedure:
+    """Passive default procedure representing direct human / REPL control.
+
+    Requires no background asyncio task or event queue while giving every ship
+    a live ``proc.api`` (``ProcedureContext``) and shared ``proc.ctx`` at all times.
+    """
+
+    name: str = "manual"
+    passive: bool = True
+
+    def __init__(self, context: ProcedureContext | None = None) -> None:
+        self.api: ProcedureContext | None = context
+        self.ctx: Box = context.ctx if context is not None else Box(default_box=True)
+
+    @property
+    def state_label(self) -> str:
+        return "MANUAL"
+
+    def context_snapshot(self) -> dict[str, Any]:
+        return self.ctx.to_dict()
+
+    def bind_context(self, ctx: ProcedureContext) -> None:
+        self.api = ctx
+        self.ctx = ctx.ctx
+
+    async def on_start(self, ctx: ProcedureContext) -> None:
+        self.bind_context(ctx)
+
+    async def on_event(self, event: TuiEvent, ctx: ProcedureContext) -> None:
+        return None
+
+    async def on_stop(self, ctx: ProcedureContext) -> None:
+        return None
+
+
 @dataclass(slots=True)
 class _ProcedureEntry:
     ship_symbol: str
     procedure: ShipProcedure
     context: ProcedureContext
-    queue: asyncio.Queue[TuiEvent]
-    task: asyncio.Task[None]
+    queue: asyncio.Queue[TuiEvent] | None = None
+    task: asyncio.Task[None] | None = None
     paused: bool = False
+    passive: bool = False
     last_state_label: str = ""
 
 
@@ -479,9 +520,49 @@ class ProcedureRunner:
             self._ship_contexts[ship_symbol] = ctx
         return ctx
 
+    def _build_context(
+        self,
+        ship_symbol: str,
+        *,
+        params: dict[str, Any] | None = None,
+    ) -> ProcedureContext:
+        return ProcedureContext(
+            ship_symbol,
+            self._store,
+            self._event_bus,
+            params=params,
+            signal_emitter=self.broadcast_signal,
+            job_claimer=self._claim_job,
+            job_releaser=self._release_job,
+            prompt_handler=self._prompt_handler,
+            ship_ctx=self.ship_ctx(ship_symbol),
+            switcher=self.switch_to,
+        )
+
+    def _ensure_manual_entry(self, ship_symbol: str) -> _ProcedureEntry:
+        entry = self._entries.get(ship_symbol)
+        if entry is not None:
+            return entry
+        ctx = self._build_context(ship_symbol)
+        manual_proc = ManualProcedure(ctx)
+        entry = _ProcedureEntry(
+            ship_symbol=ship_symbol,
+            procedure=manual_proc,
+            context=ctx,
+            queue=None,
+            task=None,
+            paused=False,
+            passive=True,
+            last_state_label=manual_proc.state_label,
+        )
+        self._entries[ship_symbol] = entry
+        return entry
+
     def _resolve_procedure(self, target: str | ShipProcedure) -> ShipProcedure:
         if not isinstance(target, str):
             return target
+        if target.strip().lower() in ("manual", "manual.py"):
+            return ManualProcedure()
         from forktraders_tui.procedures.loader import (
             default_procedures_dir,
             load_procedure_from_file,
@@ -522,24 +603,25 @@ class ProcedureRunner:
         self._prompt_handler = handler
 
     def get_procedure(self, ship_symbol: str) -> ShipProcedure | None:
-        """Return the procedure currently attached to `ship_symbol`, if any."""
-        entry = self._entries.get(ship_symbol)
-        return entry.procedure if entry else None
+        """Return the procedure currently attached to `ship_symbol` (defaults to `ManualProcedure`)."""
+        if not ship_symbol:
+            return None
+        return self._ensure_manual_entry(ship_symbol).procedure
 
     def is_active(self, ship_symbol: str) -> bool:
-        """Return True if `ship_symbol` has an attached, unpaused procedure."""
+        """Return True if `ship_symbol` has an active, non-passive, unpaused procedure."""
         entry = self._entries.get(ship_symbol)
-        return bool(entry is not None and not entry.paused)
+        return bool(entry is not None and not entry.passive and not entry.paused)
 
     def is_paused(self, ship_symbol: str) -> bool:
-        """Return True if `ship_symbol` has a paused procedure."""
+        """Return True if `ship_symbol` has a paused non-passive procedure."""
         entry = self._entries.get(ship_symbol)
-        return bool(entry is not None and entry.paused)
+        return bool(entry is not None and not entry.passive and entry.paused)
 
     def status_for(self, ship_symbol: str) -> tuple[str | None, str, bool]:
         """Return `(procedure_name, state_label, active)` for `ship_symbol`."""
         entry = self._entries.get(ship_symbol)
-        if entry is None:
+        if entry is None or entry.passive:
             return (None, "MANUAL", False)
         if entry.paused:
             return (entry.procedure.name, f"PAUSED ({entry.procedure.state_label})", False)
@@ -584,7 +666,7 @@ class ProcedureRunner:
         fleet_event = f"fleet:{signal}"
         data = {"signal": signal, "ship_symbol": source_ship, **payload}
         for entry in list(self._entries.values()):
-            if entry.paused:
+            if entry.paused or entry.passive:
                 continue
             declared = getattr(entry.procedure, "declared_events", None)
             if callable(declared) and fleet_event in declared():
@@ -600,20 +682,29 @@ class ProcedureRunner:
     ) -> None:
         """Attach `procedure` to `ship_symbol`, replacing any existing procedure."""
         if ship_symbol in self._entries:
-            await self.detach(ship_symbol)
+            await self._detach_entry(ship_symbol)
 
-        ctx = ProcedureContext(
-            ship_symbol,
-            self._store,
-            self._event_bus,
-            params=params,
-            signal_emitter=self.broadcast_signal,
-            job_claimer=self._claim_job,
-            job_releaser=self._release_job,
-            prompt_handler=self._prompt_handler,
-            ship_ctx=self.ship_ctx(ship_symbol),
-            switcher=self.switch_to,
-        )
+        ctx = self._build_context(ship_symbol, params=params)
+        is_passive = bool(getattr(procedure, "passive", False))
+
+        if is_passive:
+            bind = getattr(procedure, "bind_context", None)
+            if callable(bind):
+                bind(ctx)
+            entry = _ProcedureEntry(
+                ship_symbol=ship_symbol,
+                procedure=procedure,
+                context=ctx,
+                queue=None,
+                task=None,
+                paused=False,
+                passive=True,
+                last_state_label=procedure.state_label,
+            )
+            self._entries[ship_symbol] = entry
+            await self._emit_state(entry, active=False)
+            return
+
         queue: asyncio.Queue[TuiEvent] = asyncio.Queue()
         entry = _ProcedureEntry(
             ship_symbol=ship_symbol,
@@ -622,6 +713,7 @@ class ProcedureRunner:
             queue=queue,
             task=asyncio.get_running_loop().create_task(self._run_loop(ship_symbol)),
             paused=False,
+            passive=False,
             last_state_label=procedure.state_label,
         )
         if hasattr(procedure, "_on_transition_cb"):
@@ -637,17 +729,21 @@ class ProcedureRunner:
         self._entries[ship_symbol] = entry
         await self._emit_state(entry, active=True)
 
-    async def detach(self, ship_symbol: str) -> None:
-        """Detach and stop any procedure attached to `ship_symbol`."""
+    async def _detach_entry(self, ship_symbol: str) -> None:
+        """Stop and remove any entry currently registered for `ship_symbol`."""
         entry = self._entries.pop(ship_symbol, None)
         if entry is None:
             return
 
         entry.context.cancel_scheduled()
         self._release_all_jobs_for(ship_symbol)
-        entry.task.cancel()
-        with contextlib.suppress(asyncio.CancelledError):
-            await entry.task
+        if entry.task is not None:
+            entry.task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await entry.task
+
+        if entry.passive:
+            return
 
         try:
             await entry.procedure.on_stop(entry.context)
@@ -663,10 +759,15 @@ class ProcedureRunner:
             )
         )
 
+    async def detach(self, ship_symbol: str) -> None:
+        """Stop any active procedure on `ship_symbol` and return it to passive `manual` mode."""
+        await self._detach_entry(ship_symbol)
+        self._ensure_manual_entry(ship_symbol)
+
     async def pause_for_manual(self, ship_symbol: str) -> None:
         """Pause an active procedure before executing a manual ship command."""
         entry = self._entries.get(ship_symbol)
-        if entry is None or entry.paused:
+        if entry is None or entry.passive or entry.paused:
             return
         entry.paused = True
         entry.context.cancel_scheduled()
@@ -683,7 +784,7 @@ class ProcedureRunner:
     async def resume(self, ship_symbol: str) -> None:
         """Resume a paused procedure on `ship_symbol`."""
         entry = self._entries.get(ship_symbol)
-        if entry is None or not entry.paused:
+        if entry is None or entry.passive or not entry.paused:
             return
         entry.paused = False
         await self._emit_state(entry, active=True)
@@ -694,7 +795,7 @@ class ProcedureRunner:
             unsub()
         self._unsubscribers.clear()
         for ship_symbol in list(self._entries.keys()):
-            await self.detach(ship_symbol)
+            await self._detach_entry(ship_symbol)
 
     def _on_bus_event(self, event: TuiEvent) -> None:
         tui_name = next(
@@ -703,7 +804,7 @@ class ProcedureRunner:
         )
         ship_symbol = getattr(event, "ship_symbol", None)
         for entry in list(self._entries.values()):
-            if entry.paused:
+            if entry.paused or entry.queue is None:
                 continue
             declared = getattr(entry.procedure, "declared_events", None)
             if callable(declared):
@@ -717,7 +818,7 @@ class ProcedureRunner:
         # Yield once so self._entries[ship_symbol] is populated before on_start runs.
         await asyncio.sleep(0)
         entry = self._entries.get(ship_symbol)
-        if entry is None:
+        if entry is None or entry.queue is None:
             return
 
         try:

@@ -414,13 +414,34 @@ async def test_procedure_runner_attach_routing_pause_and_detach() -> None:
         await asyncio.sleep(0.02)
         assert any(isinstance(e, CooldownReady) for e in proc_1.seen_events)
 
-        # Detach stops procedure and emits DETACHED
+        # Detach stops procedure, emits DETACHED, and returns ship to passive manual control
         await runner.detach("S-1")
         assert proc_1.stopped is True
-        assert runner.get_procedure("S-1") is None
+        from forktraders_tui.procedures.protocol import ManualProcedure
+
+        manual_proc = runner.get_procedure("S-1")
+        assert isinstance(manual_proc, ManualProcedure)
+        assert runner.is_active("S-1") is False
+        assert runner.status_for("S-1") == (None, "MANUAL", False)
+        assert runner._entries["S-1"].task is None
+        assert runner._entries["S-1"].queue is None
+        assert manual_proc.api is not None
+        assert manual_proc.api.ship_symbol == "S-1"
+        assert manual_proc.ctx is runner.ship_ctx("S-1")
+
+        # pause_for_manual on manual procedure is a no-op
+        await runner.pause_for_manual("S-1")
+        assert runner.is_paused("S-1") is False
+
+        # switch_to("manual") transitions an active procedure back to passive manual
+        await runner._entries["S-2"].context.switch_to("manual")
+        await asyncio.sleep(0.05)
+        assert proc_2.stopped is True
+        assert isinstance(runner.get_procedure("S-2"), ManualProcedure)
+        assert runner._entries["S-2"].task is None
+        assert runner._entries["S-2"].queue is None
 
         await runner.shutdown()
-        assert proc_2.stopped is True
 
     assert any(e.ship_symbol == "S-1" and e.state_label == "DETACHED" and not e.active for e in state_events)
 

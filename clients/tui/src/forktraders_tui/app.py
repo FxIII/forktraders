@@ -603,6 +603,7 @@ class ForkTradersTuiApp(App[None]):
         return {
             "ship": ship,
             "wp": wp,
+            "agent": self.store.agent,
             "proc": proc,
             "ctx": ctx,
             "api": self.client,
@@ -610,6 +611,8 @@ class ForkTradersTuiApp(App[None]):
             "ships": self.store.ships,
             "waypoints": self.store.waypoints,
             "markets": self.store.markets,
+            "shipyards": self.store.shipyards,
+            "constructions": self.store.constructions,
             "contracts": self.store.contracts,
             "runner": self.procedure_runner,
             "bus": self.event_bus,

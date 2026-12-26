@@ -490,8 +490,11 @@ class AutoMiner:
         await pilot.click("#btn-detach")
         await pilot.pause()
 
-        assert app.procedure_runner.get_procedure("TESTER-1") is None
+        from forktraders_tui.procedures.protocol import ManualProcedure
+
+        assert isinstance(app.procedure_runner.get_procedure("TESTER-1"), ManualProcedure)
         assert app.procedure_runner.is_active("TESTER-1") is False
+        assert app.procedure_runner.status_for("TESTER-1") == (None, "MANUAL", False)
 
 
 def test_zero_forktraders_server_imports_in_tui_src() -> None:

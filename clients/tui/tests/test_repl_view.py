@@ -125,6 +125,30 @@ async def test_repl_tab_focus_escape_and_tab_switch() -> None:
         await pilot.pause(0.05)
         assert app.procedure_runner.ship_ctx("PROBE-1").sym == "PROBE-1"
 
+        # Bare ship has passive ManualProcedure with live proc.api and full globals
+        inp.load_text(
+            "self = proc\n"
+            "ctx.from_manual = (self.name, self.api.ship_symbol, agent.symbol, len(self.api.all_waypoints))"
+        )
+        await pilot.press("enter")
+        await pilot.pause(0.05)
+        assert tuple(app.procedure_runner.ship_ctx("PROBE-1").from_manual) == (
+            "manual",
+            "PROBE-1",
+            "TEST",
+            1,
+        )
+
+        # reset() clears user-defined variables that shadowed globals
+        inp.load_text("custom_var = 99")
+        await pilot.press("enter")
+        await pilot.pause(0.05)
+        assert repl._user_ns["custom_var"] == 99
+        inp.load_text("reset()")
+        await pilot.press("enter")
+        await pilot.pause(0.05)
+        assert "custom_var" not in repl._user_ns
+
         # Esc exits Input focus -> pressing 'i' re-enters Input
         await pilot.press("escape")
         await pilot.pause(0.02)

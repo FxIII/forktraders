@@ -128,7 +128,7 @@ async def test_repl_tab_focus_escape_and_tab_switch() -> None:
         # Bare ship has passive ManualProcedure with live proc.api and full globals
         inp.load_text(
             "self = proc\n"
-            "ctx.from_manual = (self.name, self.api.ship_symbol, agent.symbol, len(self.api.all_waypoints))"
+            "ctx.from_manual = (self.name, self.api.ship_symbol, agent.symbol, len(self.api.waypoints))"
         )
         await pilot.press("enter")
         await pilot.pause(0.05)
@@ -139,13 +139,31 @@ async def test_repl_tab_focus_escape_and_tab_switch() -> None:
             1,
         )
 
-        # QueryList works on wrapped ship.cargo.inventory and proc.api.waypoints
+        # QueryList works on wrapped ship.cargo.inventory and live aligned globals
         inp.load_text(
-            "ctx.q = (type(ship.cargo.inventory).__name__, self.api.waypoints.where(type='ASTEROID').symbol.to_list())"
+            "ctx.q = ("
+            "type(ship.cargo.inventory).__name__, "
+            "wps.where(type='ASTEROID').symbol.to_list(), "
+            "ship is proc.api.ship, "
+            "wps is proc.api.wps, "
+            "waypoints is proc.api.waypoints, "
+            "wp is proc.api.wp, "
+            "api is proc.api, "
+            "client is store.client"
+            ")"
         )
         await pilot.press("enter")
         await pilot.pause(0.05)
-        assert tuple(app.procedure_runner.ship_ctx("PROBE-1").q) == ("QueryList", ["X1-TEST-A1"])
+        assert tuple(app.procedure_runner.ship_ctx("PROBE-1").q) == (
+            "QueryList",
+            ["X1-TEST-A1"],
+            True,
+            True,
+            True,
+            True,
+            True,
+            True,
+        )
 
         # reset() clears user-defined variables that shadowed globals
         inp.load_text("custom_var = 99")

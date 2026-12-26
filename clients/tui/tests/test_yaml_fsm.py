@@ -321,3 +321,102 @@ async def test_auto_tab_renders_and_triggers_ui_transition() -> None:
         assert isinstance(proc, YamlFSM)
         assert proc.current == "paused"
         assert auto_view.query_one("#btn-fsm-resume") is not None
+
+
+async def test_yaml_fsm_dependency_injection_and_live_store_updates() -> None:
+    store, bus, _client = _make_store_and_bus()
+    store.agent = {"symbol": "TEST", "credits": 500}
+    store.ships["MINER-1"] = {
+        "symbol": "MINER-1",
+        "nav": {
+            "systemSymbol": "X1-TEST",
+            "waypointSymbol": "X1-TEST-A1",
+            "status": "IN_ORBIT",
+            "flightMode": "CRUISE",
+        },
+        "cargo": {"units": 2, "capacity": 10, "inventory": [{"symbol": "IRON_ORE", "units": 2}]},
+        "fuel": {"current": 100, "capacity": 100},
+    }
+    store.markets["X1-TEST-M1"] = {"symbol": "X1-TEST-M1", "tradeGoods": []}
+    runner = ProcedureRunner(store, bus)
+
+    class DiFSM(YamlFSM):
+        """
+        initial: scanning
+        transitions:
+          - scanning - found[has_asteroid]:record -> ready
+          - ready - arrived/log_arrival[is_here]:finish -> done
+        """
+
+        name = "di_fsm"
+
+        def on_attach(self, ctx: Any, agent: Any, lib: Any) -> None:
+            ctx.attached_agent = agent.symbol
+            ctx.has_lib = callable(lib.distance)
+
+        async def scanning(
+            self,
+            ship: Any,
+            wp: Any,
+            wps: Any,
+            waypoints: Any,
+            markets: Any,
+            api: Any,
+            ctx: Any,
+        ) -> str:
+            before_wp = ship.nav.waypointSymbol
+            # Navigate updates store.ships["MINER-1"] in-place -> `ship` stays live!
+            await api.navigate("X1-TEST-M1")
+            after_wp = ship.nav.waypointSymbol
+            ctx.live_nav = (before_wp, after_wp, ship is api.ship, wps is api.wps)
+            ctx.scan_info = (
+                ship.symbol,
+                wp.symbol if wp else None,
+                wps.where(type="ASTEROID").symbol.to_list(),
+                list(waypoints.keys()),
+                list(markets.keys()),
+                api.ship_symbol,
+            )
+            return "found"
+
+        def has_asteroid(self, wps: Any) -> bool:
+            return len(wps.where(type="ASTEROID")) == 1
+
+        def record(self, ctx: Any, proc: Any) -> None:
+            ctx.recorded_by = proc.name
+
+        def log_arrival(self, ev: Any, ctx: Any, ship: Any) -> None:
+            ctx.arrival_ev = (ev.waypoint_symbol, ship.symbol)
+
+        def is_here(self, wp: Any) -> bool:
+            return wp is not None and wp.symbol == "X1-TEST-M1"
+
+        def finish(self, ctx: Any, waypoints: Any) -> None:
+            ctx.systems = list(waypoints.keys())
+
+    fsm = DiFSM()
+    await runner.attach("MINER-1", fsm)
+    await asyncio.sleep(0.05)
+
+    assert fsm.current == "ready"
+    assert fsm.ctx.attached_agent == "TEST"
+    assert fsm.ctx.has_lib is True
+    assert fsm.ctx.live_nav == ("X1-TEST-A1", "X1-TEST-M1", True, True)
+    assert fsm.ctx.scan_info == (
+        "MINER-1",
+        "X1-TEST-A1",
+        ["X1-TEST-A1"],
+        ["X1-TEST"],
+        ["X1-TEST-M1"],
+        "MINER-1",
+    )
+    assert fsm.ctx.recorded_by == "di_fsm"
+
+    # Fire event with positional payload: mixes `ev` + DI params, and `is_here(wp)` ignores extra `ev`
+    ev = ShipArrived(ship_symbol="MINER-1", waypoint_symbol="X1-TEST-M1")
+    assert await fsm.fire("arrived", ev) is True
+    assert fsm.current == "done"
+    assert fsm.ctx.arrival_ev == ("X1-TEST-M1", "MINER-1")
+    assert fsm.ctx.systems == ["X1-TEST"]
+
+    await runner.shutdown()

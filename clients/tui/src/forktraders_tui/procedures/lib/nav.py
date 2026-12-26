@@ -264,7 +264,7 @@ async def navigate_with_recovery(
     schedule_speedup: bool = True,
 ) -> SpeedupPlan | None:
     """Navigate to `target_waypoint`, choosing affordable mode and scheduling mid-flight speedup."""
-    wp_by_sym = {str(w.get("symbol") or ""): w for w in ctx.waypoints if w.get("symbol")}
+    wp_by_sym = {str(w.get("symbol") or ""): w for w in ctx.wps if w.get("symbol")}
     current_sym = str(ctx.ship.get("nav", {}).get("waypointSymbol") or "")
     if current_sym == target_waypoint:
         return None
@@ -292,7 +292,7 @@ async def navigate_with_recovery(
 
     plan = plan_in_transit_speedup(
         ctx.ship,
-        ctx.waypoints,
+        ctx.wps,
         target_mode=target_upgrade,
         now=ctx.now,
     )

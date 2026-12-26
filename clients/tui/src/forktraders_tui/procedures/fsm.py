@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 import inspect
 import re
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Callable
 
 from box import Box
 
@@ -39,6 +39,8 @@ from forktraders_tui.procedures.lib import (
     refuel_if_needed,
     sell_cargo,
 )
+
+from forktraders_tui.procedures.protocol import SCOPE_KEYS
 
 if TYPE_CHECKING:
     from forktraders_tui.procedures.protocol import ProcedureContext
@@ -126,6 +128,83 @@ async def _maybe_await(fn: Any, *args: Any, **kwargs: Any) -> Any:
     if inspect.isawaitable(res):
         return await res
     return res
+
+
+def _resolve_di_call(
+    fn: Any,
+    scope_provider: Callable[[], dict[str, Any]],
+    args: tuple[Any, ...],
+    kwargs: dict[str, Any],
+) -> tuple[tuple[Any, ...], dict[str, Any]]:
+    """Inject live runtime scope values into `fn` parameters matching `SCOPE_KEYS`.
+
+    Preserves full backwards compatibility with classic `(self)`, `(self, ev)`,
+    `(self, *args, **kwargs)`, and positional-argument handlers.
+    """
+    sig = inspect.signature(fn)
+    params = list(sig.parameters.values())
+    if not params:
+        return (), {}
+
+    needs_di = any(
+        p.name in SCOPE_KEYS
+        and p.name not in kwargs
+        and p.kind
+        in (
+            inspect.Parameter.POSITIONAL_ONLY,
+            inspect.Parameter.POSITIONAL_OR_KEYWORD,
+            inspect.Parameter.KEYWORD_ONLY,
+        )
+        for p in params
+    )
+    if not needs_di:
+        return args, kwargs
+
+    scope = scope_provider()
+    call_kwargs = dict(kwargs)
+    remaining_args = list(args)
+    call_args: list[Any] = []
+    has_var_pos = any(p.kind is inspect.Parameter.VAR_POSITIONAL for p in params)
+    has_var_kw = any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params)
+
+    for p in params:
+        if p.kind is inspect.Parameter.POSITIONAL_ONLY:
+            if remaining_args:
+                call_args.append(remaining_args.pop(0))
+            elif p.name in scope:
+                call_args.append(scope[p.name])
+        elif p.kind is inspect.Parameter.POSITIONAL_OR_KEYWORD:
+            if has_var_pos:
+                if p.name in call_kwargs:
+                    call_args.append(call_kwargs.pop(p.name))
+                elif p.name in scope:
+                    call_args.append(scope[p.name])
+                elif remaining_args:
+                    call_args.append(remaining_args.pop(0))
+                elif p.default is not inspect.Parameter.empty:
+                    call_args.append(p.default)
+            else:
+                if p.name in call_kwargs:
+                    continue
+                if p.name in scope:
+                    call_kwargs[p.name] = scope[p.name]
+                elif remaining_args:
+                    call_kwargs[p.name] = remaining_args.pop(0)
+        elif p.kind is inspect.Parameter.KEYWORD_ONLY:
+            if p.name not in call_kwargs and p.name in scope:
+                call_kwargs[p.name] = scope[p.name]
+
+    if has_var_pos and remaining_args:
+        call_args.extend(remaining_args)
+    if not has_var_kw:
+        allowed_kw = {
+            p.name
+            for p in params
+            if p.kind in (inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.KEYWORD_ONLY)
+        }
+        call_kwargs = {k: v for k, v in call_kwargs.items() if k in allowed_kw}
+
+    return tuple(call_args), call_kwargs
 
 
 def _parse_transition_name(raw: str) -> tuple[str, str | None, str | None, str | None]:
@@ -349,7 +428,7 @@ class YamlFSM:
         self.history.clear()
         attach_hook = getattr(self, "on_attach", None)
         if callable(attach_hook):
-            await _maybe_await(attach_hook)
+            await self._invoke(attach_hook)
         if "start" in self._declared_events:
             fired = await self.fire("start")
             if fired:
@@ -378,6 +457,19 @@ class YamlFSM:
         fn = getattr(self, name, None)
         return fn if callable(fn) else None
 
+    def _di_scope(self) -> dict[str, Any]:
+        if hasattr(self, "api") and hasattr(self.api, "scope"):
+            scope = self.api.scope()
+            scope["proc"] = self
+            return scope
+        from forktraders_tui.procedures import lib as proc_lib
+
+        return {"ctx": self.ctx, "proc": self, "lib": proc_lib}
+
+    async def _invoke(self, fn: Any, *args: Any, **kwargs: Any) -> Any:
+        call_args, call_kwargs = _resolve_di_call(fn, self._di_scope, args, kwargs)
+        return await _maybe_await(fn, *call_args, **call_kwargs)
+
     async def _cancel_state_task(self) -> None:
         task = self._state_task
         self._state_task = None
@@ -397,7 +489,7 @@ class YamlFSM:
 
         async def _run_state() -> None:
             try:
-                result = await _maybe_await(handler)
+                result = await self._invoke(handler)
                 if isinstance(result, str) and result and not self._stopped:
                     await self.fire(result)
             except asyncio.CancelledError:
@@ -423,10 +515,10 @@ class YamlFSM:
         for trans in candidates:
             pre_fn = self._resolve_handler(trans.pre)
             if pre_fn is not None:
-                await _maybe_await(pre_fn, *args, **kwargs)
+                await self._invoke(pre_fn, *args, **kwargs)
 
             guard_fn = self._resolve_handler(trans.guard)
-            allowed = True if guard_fn is None else bool(await _maybe_await(guard_fn, *args, **kwargs))
+            allowed = True if guard_fn is None else bool(await self._invoke(guard_fn, *args, **kwargs))
             if not allowed:
                 continue
 
@@ -452,7 +544,7 @@ class YamlFSM:
 
             post_fn = self._resolve_handler(trans.post)
             if post_fn is not None:
-                await _maybe_await(post_fn, *args, **kwargs)
+                await self._invoke(post_fn, *args, **kwargs)
 
             await self.ev.emit("transition", prev_state, next_state, event)
             if callable(self._on_transition_cb):
@@ -553,11 +645,11 @@ class SpaceTradersFSM(YamlFSM):
         return getattr(self.ctx, "leg", None) == "market"
 
     def at_market(self, *_: Any, **__: Any) -> bool:
-        m = find_nearest_marketplace(self.api.ship, self.api.waypoints)
+        m = find_nearest_marketplace(self.api.ship, self.api.wps)
         return m is not None and str(m.get("symbol") or "") == self.api.waypoint_symbol
 
     def on_asteroid(self, *_: Any, **__: Any) -> bool:
-        wp = self.api.current_waypoint
+        wp = self.api.wp
         return (
             wp is not None
             and str(wp.get("type") or "") in _ASTEROID_TYPES
@@ -565,10 +657,10 @@ class SpaceTradersFSM(YamlFSM):
         )
 
     def has_asteroid(self, *_: Any, **__: Any) -> bool:
-        return pick_best_asteroid(self.api.ship, self.api.waypoints, exclude_stripped=True) is not None
+        return pick_best_asteroid(self.api.ship, self.api.wps, exclude_stripped=True) is not None
 
     def on_gas_giant(self, *_: Any, **__: Any) -> bool:
-        wp = self.api.current_waypoint
+        wp = self.api.wp
         return (
             wp is not None
             and str(wp.get("type") or "") == "GAS_GIANT"
@@ -576,7 +668,7 @@ class SpaceTradersFSM(YamlFSM):
         )
 
     def has_gas_giant(self, *_: Any, **__: Any) -> bool:
-        return any(w.get("type") == "GAS_GIANT" for w in self.api.waypoints)
+        return any(w.get("type") == "GAS_GIANT" for w in self.api.wps)
 
     def has_scout_targets(self, *_: Any, **__: Any) -> bool:
         return len(self._scout_targets()) > 0
@@ -605,7 +697,7 @@ class SpaceTradersFSM(YamlFSM):
         )
 
     def set_market(self, *_: Any, **__: Any) -> None:
-        m = find_nearest_marketplace(self.api.ship, self.api.waypoints)
+        m = find_nearest_marketplace(self.api.ship, self.api.wps)
         self.ctx.leg = "market"
         self.ctx.target = str(m["symbol"]) if m else None
 
@@ -614,13 +706,13 @@ class SpaceTradersFSM(YamlFSM):
         self.ctx.target = self.api.waypoint_symbol
 
     def set_best_asteroid(self, *_: Any, **__: Any) -> None:
-        site = pick_best_asteroid(self.api.ship, self.api.waypoints, exclude_stripped=True)
+        site = pick_best_asteroid(self.api.ship, self.api.wps, exclude_stripped=True)
         self.ctx.leg = "site"
         self.ctx.target = str(site["symbol"]) if site else None
 
     def set_best_gas_giant(self, *_: Any, **__: Any) -> None:
-        gas = [w for w in self.api.waypoints if w.get("type") == "GAS_GIANT"]
-        origin = self.api.current_waypoint
+        gas = [w for w in self.api.wps if w.get("type") == "GAS_GIANT"]
+        origin = self.api.wp
         site = min(gas, key=lambda w: distance(origin, w)) if (gas and origin) else (gas[0] if gas else None)
         self.ctx.leg = "site"
         self.ctx.target = str(site["symbol"]) if site else None
@@ -652,9 +744,9 @@ class SpaceTradersFSM(YamlFSM):
         await self.fire("start")
 
     async def enqueue_goto(self, *_: Any, **__: Any) -> None:
-        origin = self.api.current_waypoint
+        origin = self.api.wp
         options: list[tuple[str, str]] = []
-        for wp in self.api.waypoints:
+        for wp in self.api.wps:
             sym = str(wp.get("symbol") or "")
             if not sym:
                 continue
@@ -670,7 +762,7 @@ class SpaceTradersFSM(YamlFSM):
         options.sort(
             key=lambda item: distance(
                 origin,
-                next((w for w in self.api.waypoints if w.get("symbol") == item[0]), {}),
+                next((w for w in self.api.wps if w.get("symbol") == item[0]), {}),
             )
             if origin
             else 0.0
@@ -888,7 +980,7 @@ class SpaceTradersFSM(YamlFSM):
         scout_traits = {"MARKETPLACE", "SHIPYARD"}
         return [
             w
-            for w in self.api.waypoints
+            for w in self.api.wps
             if any(
                 isinstance(t, dict) and str(t.get("symbol") or "") in scout_traits
                 for t in w.get("traits", [])

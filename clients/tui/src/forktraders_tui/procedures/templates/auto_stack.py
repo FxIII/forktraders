@@ -85,9 +85,9 @@ class AutoStack(SpaceTradersFSM):
         return bool(self._ns()["queue"])
 
     async def stack_goto(self, *_: Any, **__: Any) -> None:
-        origin = self.api.current_waypoint
+        origin = self.api.wp
         options: list[tuple[str, str]] = []
-        for wp in self.api.waypoints:
+        for wp in self.api.wps:
             sym = str(wp.get("symbol") or "")
             if not sym:
                 continue
@@ -103,7 +103,7 @@ class AutoStack(SpaceTradersFSM):
         options.sort(
             key=lambda item: distance(
                 origin,
-                next((w for w in self.api.waypoints if w.get("symbol") == item[0]), {}),
+                next((w for w in self.api.wps if w.get("symbol") == item[0]), {}),
             )
             if origin
             else 0.0

@@ -10,7 +10,10 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from box import Box
+
 from forktraders_tui.client import ApiError, SocketIOClient, SpaceTradersClient
+from forktraders_tui.query import QueryList, wrap_box
 from forktraders_tui.events import (
     AgentUpdated,
     ApiErrorEvent,
@@ -55,6 +58,40 @@ def _system_from_waypoint(waypoint_symbol: str) -> str:
     return ""
 
 
+def _replace_box(target: Box, data: dict[str, Any]) -> Box:
+    wrapped = wrap_box(data)
+    target.clear()
+    target.update(wrapped)
+    return target
+
+
+def _upsert_box_entry(container: Box, key: str, data: dict[str, Any]) -> Box:
+    wrapped = wrap_box(data)
+    existing = container.get(key)
+    if isinstance(existing, Box):
+        existing.clear()
+        existing.update(wrapped)
+        return existing
+    container[key] = wrapped
+    return container[key]
+
+
+def _replace_list(target: QueryList, items: list[Any]) -> QueryList:
+    wrapped = wrap_box(items)
+    target[:] = wrapped
+    return target
+
+
+def _upsert_list_entry(container: Box, key: str, items: list[Any]) -> QueryList:
+    wrapped = wrap_box(items)
+    existing = container.get(key)
+    if isinstance(existing, QueryList):
+        existing[:] = wrapped
+        return existing
+    container[key] = wrapped
+    return container[key]
+
+
 class StateStore:
     """Single source of truth for fleet, system, market, and contract state."""
 
@@ -73,14 +110,14 @@ class StateStore:
         self._clock: Callable[[], datetime] = clock if clock is not None else _utc_now
         self.cache_path: Path | None = cache_path
 
-        self.agent: dict[str, Any] = {}
-        self.ships: dict[str, dict[str, Any]] = {}
-        self.systems: dict[str, dict[str, Any]] = {}
-        self.waypoints: dict[str, list[dict[str, Any]]] = {}
-        self.markets: dict[str, dict[str, Any]] = {}
-        self.shipyards: dict[str, dict[str, Any]] = {}
-        self.constructions: dict[str, dict[str, Any]] = {}
-        self.contracts: list[dict[str, Any]] = []
+        self.agent: Box = Box()
+        self.ships: Box = Box()
+        self.systems: Box = Box()
+        self.waypoints: Box = Box()
+        self.markets: Box = Box()
+        self.shipyards: Box = Box()
+        self.constructions: Box = Box()
+        self.contracts: QueryList = QueryList()
         self.selected_ship_symbol: str | None = None
         self.selected_waypoint_symbol: str | None = None
         self.logs: list[str] = []
@@ -117,7 +154,12 @@ class StateStore:
                 target = getattr(self, attr)
                 for key, val in section.items():
                     if key not in target:
-                        target[key] = val
+                        if attr == "waypoints" and isinstance(val, list):
+                            _upsert_list_entry(target, key, val)
+                        elif isinstance(val, dict):
+                            _upsert_box_entry(target, key, val)
+                        else:
+                            target[key] = wrap_box(val)
         self._cache_loaded = True
         return True
 
@@ -158,19 +200,27 @@ class StateStore:
         """Fetch agent, ships, contracts, and active systems from the API."""
         agent = await self._call_api(None, self.client.get_my_agent())
         if isinstance(agent, dict):
-            self.agent = agent
-            await self.event_bus.publish(AgentUpdated(agent=agent))
+            if isinstance(self.agent, Box):
+                _replace_box(self.agent, agent)
+            else:
+                self.agent = wrap_box(agent)
+            await self.event_bus.publish(AgentUpdated(agent=self.agent))
 
         if not self._cache_loaded:
             self.load_cache()
 
         ships = await self._call_api(None, self.client.get_my_ships())
         if isinstance(ships, list):
-            new_ships: dict[str, dict[str, Any]] = {}
+            if not isinstance(self.ships, Box):
+                self.ships = wrap_box(self.ships) if isinstance(self.ships, dict) else Box()
+            seen_syms: set[str] = set()
             for ship in ships:
                 if isinstance(ship, dict) and isinstance(ship.get("symbol"), str):
-                    new_ships[ship["symbol"]] = ship
-            self.ships = new_ships
+                    sym = ship["symbol"]
+                    seen_syms.add(sym)
+                    _upsert_box_entry(self.ships, sym, ship)
+            for stale in [k for k in self.ships if k not in seen_syms]:
+                self.ships.pop(stale, None)
             if self.selected_ship_symbol not in self.ships:
                 self.selected_ship_symbol = next(iter(self.ships), None)
             for sym, ship in self.ships.items():
@@ -199,20 +249,26 @@ class StateStore:
         """Refresh a single ship's state and publish `ShipUpdated`."""
         ship = await self._call_api(ship_symbol, self.client.get_ship(ship_symbol))
         if isinstance(ship, dict):
-            self.ships[ship_symbol] = ship
-            await self.event_bus.publish(ShipUpdated(ship_symbol=ship_symbol, ship=ship))
-            return ship
+            if not isinstance(self.ships, Box):
+                self.ships = wrap_box(self.ships) if isinstance(self.ships, dict) else Box()
+            live_ship = _upsert_box_entry(self.ships, ship_symbol, ship)
+            await self.event_bus.publish(ShipUpdated(ship_symbol=ship_symbol, ship=live_ship))
+            return live_ship
         return None
 
     async def refresh_system(self, system_symbol: str) -> None:
         """Refresh system metadata and all waypoints for `system_symbol`."""
         system = await self._call_api(None, self.client.get_system(system_symbol))
         if isinstance(system, dict):
-            self.systems[system_symbol] = system
+            if not isinstance(self.systems, Box):
+                self.systems = wrap_box(self.systems) if isinstance(self.systems, dict) else Box()
+            _upsert_box_entry(self.systems, system_symbol, system)
 
         waypoints = await self._call_api(None, self.client.get_waypoints(system_symbol))
         if isinstance(waypoints, list):
-            self.waypoints[system_symbol] = waypoints
+            if not isinstance(self.waypoints, Box):
+                self.waypoints = wrap_box(self.waypoints) if isinstance(self.waypoints, dict) else Box()
+            _upsert_list_entry(self.waypoints, system_symbol, waypoints)
             self.save_cache()
 
     async def refresh_waypoint_details(self, system_symbol: str, waypoint_symbol: str) -> None:
@@ -236,13 +292,15 @@ class StateStore:
                         and prev_market.get("tradeGoods")
                     ):
                         market = {**market, "tradeGoods": prev_market["tradeGoods"]}
-                    self.markets[waypoint_symbol] = market
+                    if not isinstance(self.markets, Box):
+                        self.markets = wrap_box(self.markets) if isinstance(self.markets, dict) else Box()
+                    live_market = _upsert_box_entry(self.markets, waypoint_symbol, market)
                     self.save_cache()
                     await self.event_bus.publish(
                         MarketUpdated(
                             system_symbol=system_symbol,
                             waypoint_symbol=waypoint_symbol,
-                            market=market,
+                            market=live_market,
                         )
                     )
             except ApiError:
@@ -259,13 +317,15 @@ class StateStore:
                         and prev_shipyard.get("ships")
                     ):
                         shipyard = {**shipyard, "ships": prev_shipyard["ships"]}
-                    self.shipyards[waypoint_symbol] = shipyard
+                    if not isinstance(self.shipyards, Box):
+                        self.shipyards = wrap_box(self.shipyards) if isinstance(self.shipyards, dict) else Box()
+                    live_shipyard = _upsert_box_entry(self.shipyards, waypoint_symbol, shipyard)
                     self.save_cache()
                     await self.event_bus.publish(
                         ShipyardUpdated(
                             system_symbol=system_symbol,
                             waypoint_symbol=waypoint_symbol,
-                            shipyard=shipyard,
+                            shipyard=live_shipyard,
                         )
                     )
             except ApiError:
@@ -275,7 +335,13 @@ class StateStore:
             try:
                 construction = await self.client.get_construction(system_symbol, waypoint_symbol)
                 if isinstance(construction, dict):
-                    self.constructions[waypoint_symbol] = construction
+                    if not isinstance(self.constructions, Box):
+                        self.constructions = (
+                            wrap_box(self.constructions)
+                            if isinstance(self.constructions, dict)
+                            else Box()
+                        )
+                    _upsert_box_entry(self.constructions, waypoint_symbol, construction)
                     self.save_cache()
             except ApiError:
                 pass
@@ -284,7 +350,10 @@ class StateStore:
         """Refresh all agent contracts and publish `ContractUpdated`."""
         contracts = await self._call_api(None, self.client.get_contracts())
         if isinstance(contracts, list):
-            self.contracts = contracts
+            if isinstance(self.contracts, QueryList):
+                _replace_list(self.contracts, contracts)
+            else:
+                self.contracts = wrap_box(contracts)
             for contract in self.contracts:
                 if isinstance(contract, dict) and isinstance(contract.get("id"), str):
                     await self.event_bus.publish(
@@ -535,7 +604,13 @@ class StateStore:
             ),
         )
         if isinstance(data, dict) and isinstance(data.get("construction"), dict):
-            self.constructions[waypoint_symbol] = data["construction"]
+            if not isinstance(self.constructions, Box):
+                self.constructions = (
+                    wrap_box(self.constructions)
+                    if isinstance(self.constructions, dict)
+                    else Box()
+                )
+            _upsert_box_entry(self.constructions, waypoint_symbol, data["construction"])
         return data
 
     async def purchase_ship(self, ship_type: str, waypoint_symbol: str) -> Any:
@@ -622,15 +697,25 @@ class StateStore:
             ship = data["ship"]
             sym = ship.get("symbol") or ship_symbol
             if isinstance(sym, str) and sym:
-                self.ships[sym] = ship
-                await self.event_bus.publish(ShipUpdated(ship_symbol=sym, ship=ship))
+                if not isinstance(self.ships, Box):
+                    self.ships = wrap_box(self.ships) if isinstance(self.ships, dict) else Box()
+                live_ship = _upsert_box_entry(self.ships, sym, ship)
+                await self.event_bus.publish(ShipUpdated(ship_symbol=sym, ship=live_ship))
         elif ship_symbol is not None:
-            ship = self.ships.setdefault(ship_symbol, {"symbol": ship_symbol})
+            if not isinstance(self.ships, Box):
+                self.ships = wrap_box(self.ships) if isinstance(self.ships, dict) else Box()
+            existing_ship = self.ships.get(ship_symbol)
+            if isinstance(existing_ship, Box):
+                ship = existing_ship
+            elif isinstance(existing_ship, dict):
+                ship = _upsert_box_entry(self.ships, ship_symbol, existing_ship)
+            else:
+                ship = _upsert_box_entry(self.ships, ship_symbol, {"symbol": ship_symbol})
             ship_changed = False
 
             for field_name in ("nav", "fuel", "cargo", "cooldown", "modules", "mounts"):
                 if field_name in data:
-                    ship[field_name] = data[field_name]
+                    ship[field_name] = wrap_box(data[field_name])
                     ship_changed = True
 
             # PATCH /v2/my/ships/{shipSymbol}/nav returns the nav object directly
@@ -640,7 +725,7 @@ class StateStore:
                 and "status" in data
                 and "flightMode" in data
             ):
-                ship["nav"] = data
+                ship["nav"] = wrap_box(data)
                 ship_changed = True
 
             if "cooldown" in data:
@@ -653,22 +738,32 @@ class StateStore:
                 await self.event_bus.publish(ShipUpdated(ship_symbol=ship_symbol, ship=ship))
 
         if isinstance(data.get("agent"), dict):
-            self.agent = data["agent"]
+            if isinstance(self.agent, Box):
+                _replace_box(self.agent, data["agent"])
+            else:
+                self.agent = wrap_box(data["agent"])
             await self.event_bus.publish(AgentUpdated(agent=self.agent))
 
         if isinstance(data.get("contract"), dict):
             contract = data["contract"]
             contract_id = contract.get("id")
             if isinstance(contract_id, str) and contract_id:
-                self._upsert_contract(contract)
+                live_contract = self._upsert_contract(contract)
                 await self.event_bus.publish(
-                    ContractUpdated(contract_id=contract_id, contract=contract)
+                    ContractUpdated(contract_id=contract_id, contract=live_contract)
                 )
 
-    def _upsert_contract(self, contract: dict[str, Any]) -> None:
+    def _upsert_contract(self, contract: dict[str, Any]) -> Box:
         contract_id = contract.get("id")
+        if not isinstance(self.contracts, QueryList):
+            self.contracts = wrap_box(self.contracts)
         for idx, existing in enumerate(self.contracts):
             if existing.get("id") == contract_id:
-                self.contracts[idx] = contract
-                return
-        self.contracts.append(contract)
+                if isinstance(existing, Box):
+                    return _replace_box(existing, contract)
+                wrapped = wrap_box(contract)
+                self.contracts[idx] = wrapped
+                return wrapped
+        wrapped = wrap_box(contract)
+        self.contracts.append(wrapped)
+        return wrapped

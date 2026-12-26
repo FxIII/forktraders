@@ -234,8 +234,8 @@ class ReplView(Vertical):
             return
         log.write("ForkTraders Python REPL (top-level await enabled)")
         log.write(
-            "Globals (Box-wrapped): ship, wp, agent, ships, waypoints, markets, shipyards, "
-            "constructions, contracts | live: proc, ctx, api, store, runner, bus, lib, Box, reset()"
+            "Live globals (Box/QueryList): ship, wp, wps, waypoints, agent, ships, markets, "
+            "shipyards, constructions, contracts | api, client, proc, ctx, store, runner, bus, lib, reset()"
         )
         log.write(
             "Focus: Esc esce dall'input (poi 1-6 cambia tab) | Enter esegue | "
@@ -282,7 +282,12 @@ class ReplView(Vertical):
         if self._context_provider is not None:
             fresh = self._context_provider()
             dynamic_keys = set(fresh.keys())
-            ns.update({k: wrap_box(v) for k, v in fresh.items()})
+            ns.update(
+                {
+                    k: (v if isinstance(v, (Box, QueryList)) else wrap_box(v))
+                    for k, v in fresh.items()
+                }
+            )
         ns["_dynamic_keys"] = dynamic_keys
         return ns
 

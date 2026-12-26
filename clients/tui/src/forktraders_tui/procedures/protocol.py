@@ -34,6 +34,45 @@ from forktraders_tui.events import (
 if TYPE_CHECKING:
     from forktraders_tui.store import StateStore
 
+
+SCOPE_KEYS: frozenset[str] = frozenset(
+    {
+        "api",
+        "client",
+        "ctx",
+        "ship",
+        "wp",
+        "wps",
+        "waypoints",
+        "agent",
+        "ships",
+        "markets",
+        "shipyards",
+        "constructions",
+        "contracts",
+        "store",
+        "bus",
+        "lib",
+        "proc",
+    }
+)
+
+
+def _ensure_live_box(value: Any) -> Box:
+    if isinstance(value, Box):
+        return value
+    if isinstance(value, dict):
+        return wrap_box(value)
+    return Box()
+
+
+def _ensure_live_list(value: Any) -> QueryList:
+    if isinstance(value, QueryList):
+        return value
+    if isinstance(value, list):
+        return wrap_box(value)
+    return QueryList([])
+
 logger = logging.getLogger(__name__)
 
 _ROUTED_EVENTS = (
@@ -107,51 +146,81 @@ class ProcedureContext:
 
     @property
     def ship(self) -> dict[str, Any]:
-        """Current state dictionary (Box/QueryList-wrapped) for the bound ship."""
-        return wrap_box(self._store.ships.get(self.ship_symbol, {}))
+        """Live `Box` for the bound ship."""
+        ships = self.ships
+        existing = ships.get(self.ship_symbol)
+        if isinstance(existing, Box):
+            return existing
+        if isinstance(existing, dict):
+            wrapped = wrap_box(existing)
+            ships[self.ship_symbol] = wrapped
+            return wrapped
+        return Box()
 
     @property
     def ships(self) -> dict[str, dict[str, Any]]:
-        """Read-only Box/QueryList-wrapped view of all ships known to the store."""
-        return wrap_box(self._store.ships)
+        """Live `Box` of all ships known to the store."""
+        if not isinstance(self._store.ships, Box):
+            self._store.ships = _ensure_live_box(self._store.ships)
+        return self._store.ships
 
     @property
     def agent(self) -> dict[str, Any]:
-        """Current authenticated agent dictionary (Box/QueryList-wrapped)."""
-        return wrap_box(self._store.agent)
+        """Live `Box` for the current authenticated agent."""
+        if not isinstance(self._store.agent, Box):
+            self._store.agent = _ensure_live_box(self._store.agent)
+        return self._store.agent
 
     @property
-    def waypoints(self) -> list[dict[str, Any]]:
-        """Waypoints (QueryList-wrapped) in the bound ship's current system."""
+    def waypoints(self) -> dict[str, list[dict[str, Any]]]:
+        """Live `Box` of cached waypoints across systems, keyed by system symbol."""
+        if not isinstance(self._store.waypoints, Box):
+            self._store.waypoints = _ensure_live_box(self._store.waypoints)
+        return self._store.waypoints
+
+    @property
+    def wps(self) -> list[dict[str, Any]]:
+        """Live `QueryList` of waypoints in the bound ship's current system."""
         system_symbol = self.ship.get("nav", {}).get("systemSymbol", "")
         if not isinstance(system_symbol, str) or not system_symbol:
             return QueryList([])
-        return wrap_box(self._store.waypoints.get(system_symbol, []))
-
-    @property
-    def all_waypoints(self) -> dict[str, list[dict[str, Any]]]:
-        """All cached waypoints across systems (Box/QueryList-wrapped, keyed by system symbol)."""
-        return wrap_box(self._store.waypoints)
+        all_wps = self.waypoints
+        existing = all_wps.get(system_symbol)
+        if isinstance(existing, QueryList):
+            return existing
+        if isinstance(existing, list):
+            wrapped = wrap_box(existing)
+            all_wps[system_symbol] = wrapped
+            return wrapped
+        return QueryList([])
 
     @property
     def markets(self) -> dict[str, dict[str, Any]]:
-        """Cached market payloads (Box/QueryList-wrapped) keyed by waypoint symbol."""
-        return wrap_box(self._store.markets)
+        """Live `Box` of cached market payloads keyed by waypoint symbol."""
+        if not isinstance(self._store.markets, Box):
+            self._store.markets = _ensure_live_box(self._store.markets)
+        return self._store.markets
 
     @property
     def shipyards(self) -> dict[str, dict[str, Any]]:
-        """Cached shipyard payloads (Box/QueryList-wrapped) keyed by waypoint symbol."""
-        return wrap_box(self._store.shipyards)
+        """Live `Box` of cached shipyard payloads keyed by waypoint symbol."""
+        if not isinstance(self._store.shipyards, Box):
+            self._store.shipyards = _ensure_live_box(self._store.shipyards)
+        return self._store.shipyards
 
     @property
     def constructions(self) -> dict[str, dict[str, Any]]:
-        """Cached construction site payloads (Box/QueryList-wrapped) keyed by waypoint symbol."""
-        return wrap_box(self._store.constructions)
+        """Live `Box` of cached construction site payloads keyed by waypoint symbol."""
+        if not isinstance(self._store.constructions, Box):
+            self._store.constructions = _ensure_live_box(self._store.constructions)
+        return self._store.constructions
 
     @property
     def contracts(self) -> list[dict[str, Any]]:
-        """Cached agent contracts list (QueryList-wrapped)."""
-        return wrap_box(self._store.contracts)
+        """Live `QueryList` of cached agent contracts."""
+        if not isinstance(self._store.contracts, QueryList):
+            self._store.contracts = _ensure_live_list(self._store.contracts)
+        return self._store.contracts
 
     @property
     def waypoint_symbol(self) -> str:
@@ -164,12 +233,45 @@ class ProcedureContext:
         return str(self.ship.get("nav", {}).get("systemSymbol") or "")
 
     @property
-    def current_waypoint(self) -> dict[str, Any] | None:
-        """Current waypoint dict for the bound ship, if cached."""
+    def wp(self) -> dict[str, Any] | None:
+        """Live `Box` for the bound ship's current waypoint, if cached."""
         wp_sym = self.waypoint_symbol
         if not wp_sym:
             return None
-        return next((w for w in self.waypoints if w.get("symbol") == wp_sym), None)
+        return next((w for w in self.wps if w.get("symbol") == wp_sym), None)
+
+    @property
+    def current_waypoint(self) -> dict[str, Any] | None:
+        """Alias for `wp` (current waypoint of the bound ship, if cached)."""
+        return self.wp
+
+    @property
+    def client(self) -> Any:
+        """Underlying raw HTTP client from the store."""
+        return self._store.client
+
+    def scope(self) -> dict[str, Any]:
+        """Return the shared live runtime bindings used by both FSM DI and the REPL."""
+        from forktraders_tui.procedures import lib as proc_lib
+
+        return {
+            "api": self,
+            "client": self._store.client,
+            "ctx": self._ship_ctx,
+            "ship": self.ship,
+            "wp": self.wp,
+            "wps": self.wps,
+            "waypoints": self.waypoints,
+            "agent": self.agent,
+            "ships": self.ships,
+            "markets": self.markets,
+            "shipyards": self.shipyards,
+            "constructions": self.constructions,
+            "contracts": self.contracts,
+            "store": self._store,
+            "bus": self._event_bus,
+            "lib": proc_lib,
+        }
 
     @property
     def now(self) -> datetime:

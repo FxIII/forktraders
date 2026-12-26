@@ -589,33 +589,36 @@ class ForkTradersTuiApp(App[None]):
 
     def _build_repl_context(self) -> dict[str, Any]:
         ship_sym = self.store.selected_ship_symbol or ""
-        ship = self.store.ships.get(ship_sym) if ship_sym else None
-        wp_sym = ship.get("nav", {}).get("waypointSymbol") if isinstance(ship, dict) else None
-        sys_sym = _system_from_waypoint(wp_sym)
-        sys_waypoints = self.store.waypoints.get(sys_sym, []) if sys_sym else []
-        wp = (
-            next((w for w in sys_waypoints if w.get("symbol") == wp_sym), None)
-            if wp_sym
-            else None
-        )
         proc = self.procedure_runner.get_procedure(ship_sym) if ship_sym else None
-        ctx = self.procedure_runner.ship_ctx(ship_sym) if ship_sym else None
+        proc_api = getattr(proc, "api", None) if proc is not None else None
+        if proc_api is not None and hasattr(proc_api, "scope"):
+            ns = proc_api.scope()
+            ns["proc"] = proc
+            ns["runner"] = self.procedure_runner
+            return ns
+
+        from forktraders_tui.procedures import lib as proc_lib
+        from forktraders_tui.query import QueryList
+
         return {
-            "ship": ship,
-            "wp": wp,
-            "agent": self.store.agent,
-            "proc": proc,
-            "ctx": ctx,
-            "api": self.client,
-            "store": self.store,
-            "ships": self.store.ships,
+            "api": None,
+            "client": self.client,
+            "ctx": self.procedure_runner.ship_ctx(ship_sym) if ship_sym else None,
+            "ship": None,
+            "wp": None,
+            "wps": QueryList([]),
             "waypoints": self.store.waypoints,
+            "agent": self.store.agent,
+            "ships": self.store.ships,
             "markets": self.store.markets,
             "shipyards": self.store.shipyards,
             "constructions": self.store.constructions,
             "contracts": self.store.contracts,
-            "runner": self.procedure_runner,
+            "store": self.store,
             "bus": self.event_bus,
+            "lib": proc_lib,
+            "proc": proc,
+            "runner": self.procedure_runner,
         }
 
     # ------------------------------------------------------------------

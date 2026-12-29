@@ -568,3 +568,39 @@ async def test_socketio_client_connect_subscribe_and_departure_events() -> None:
     assert fake_sio.disconnect_count == 1
     assert any("connected" in m.message for m in logs)
     assert any("disconnected" in m.message for m in logs)
+
+
+def test_sector_radar_fuel_reach_dimming() -> None:
+    from forktraders_tui.ui.widgets.sector_radar import (
+        _apply_reach_style,
+        _is_cruise_reachable,
+        render_radar_map,
+    )
+
+    # Probe (fuel_capacity == 0) always reachable in cruise
+    assert _is_cruise_reachable(500, 0, 0) is True
+    # Fuel = 50: dist 40 -> CRUISE ok, dist 80 -> DRIFT only
+    assert _is_cruise_reachable(20, 50, 100) is True
+    assert _is_cruise_reachable(40, 50, 100) is True
+    assert _is_cruise_reachable(80, 50, 100) is False
+
+    assert _apply_reach_style("bold #ffb000", True) == "bold #ffb000"
+    assert _apply_reach_style("bold #ffb000", False) == "dim #ffb000"
+
+    waypoints = [
+        {"symbol": "X1-A1", "type": "PLANET", "x": 0, "y": 0},
+        {"symbol": "X1-C1", "type": "ORBITAL_STATION", "x": 40, "y": 0},
+        {"symbol": "X1-D1", "type": "JUMP_GATE", "x": 80, "y": 0},
+    ]
+    ships = {
+        "SHIP-1": {
+            "symbol": "SHIP-1",
+            "nav": {"waypointSymbol": "X1-A1"},
+            "fuel": {"current": 50, "capacity": 100},
+        }
+    }
+    text = render_radar_map(waypoints, ships, selected_ship="SHIP-1", width=42, height=11)
+    styles = [str(span.style) for span in text.spans]
+    assert any("dim " in s for s in styles)
+    assert "#426b5a" not in styles
+

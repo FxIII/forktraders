@@ -12,6 +12,7 @@ from textual.containers import Horizontal, Vertical
 from textual.message import Message
 from textual.widgets import DataTable, Static
 
+from forktraders_tui.procedures.lib.nav import estimate_fuel
 from forktraders_tui.ui.widgets.paged_table import PagedDataTable, apply_page_boundary
 
 if TYPE_CHECKING:
@@ -142,6 +143,41 @@ def _distance(x1: float, y1: float, x2: float, y2: float) -> int:
     return round(math.hypot(x2 - x1, y2 - y1))
 
 
+def _is_cruise_reachable(dist: int, fuel_current: int, fuel_capacity: int) -> bool:
+    """Return True if waypoint is reachable in CRUISE (or ship is a probe)."""
+    if fuel_capacity <= 0 or dist <= 0:
+        return True
+    return estimate_fuel(dist, "CRUISE", fuel_capacity=fuel_capacity) <= fuel_current
+
+
+def _apply_reach_style(style: str, reachable_in_cruise: bool) -> str:
+    """Apply subtle dimming when a waypoint is reachable only in DRIFT."""
+    if reachable_in_cruise:
+        return style
+    base = style.removeprefix("bold ").strip()
+    return f"dim {base}" if not base.startswith("dim ") else base
+
+
+def _active_ship_fuel_origin(
+    waypoints: list[dict[str, Any]],
+    ships: dict[str, dict[str, Any]],
+    selected_ship: str | None,
+) -> tuple[float, float, int, int] | None:
+    """Return `(x, y, fuel_current, fuel_capacity)` for `selected_ship` if in `waypoints`."""
+    if not selected_ship or selected_ship not in ships:
+        return None
+    ship = ships[selected_ship]
+    nav = ship.get("nav", {}) if isinstance(ship.get("nav"), dict) else {}
+    wp_sym = nav.get("waypointSymbol")
+    fuel = ship.get("fuel", {}) if isinstance(ship.get("fuel"), dict) else {}
+    fuel_current = int(fuel.get("current") or 0)
+    fuel_capacity = int(fuel.get("capacity") or 0)
+    for wp in waypoints:
+        if wp.get("symbol") == wp_sym:
+            return (float(wp.get("x", 0)), float(wp.get("y", 0)), fuel_current, fuel_capacity)
+    return None
+
+
 def render_radar_map(
     waypoints: list[dict[str, Any]],
     ships: dict[str, dict[str, Any]],
@@ -200,13 +236,20 @@ def render_radar_map(
 
     wp_coords: dict[str, tuple[int, int]] = {}
     selected_pos: tuple[int, int] | None = None
+    fuel_origin = _active_ship_fuel_origin(waypoints, ships, selected_ship)
 
     for wp in waypoints:
         sym = str(wp.get("symbol") or "")
         wp_type = str(wp.get("type") or "")
-        gx, gy = to_grid(float(wp.get("x", 0)), float(wp.get("y", 0)))
+        wx = float(wp.get("x", 0))
+        wy = float(wp.get("y", 0))
+        gx, gy = to_grid(wx, wy)
         wp_coords[sym] = (gx, gy)
         icon, color = _WAYPOINT_ICONS.get(wp_type, ("•", "#39ff9c"))
+        if fuel_origin is not None:
+            sx, sy, fuel_cur, fuel_cap = fuel_origin
+            reachable = _is_cruise_reachable(_distance(sx, sy, wx, wy), fuel_cur, fuel_cap)
+            color = _apply_reach_style(color, reachable)
         if sym == selected_waypoint:
             selected_pos = (gx, gy)
         else:

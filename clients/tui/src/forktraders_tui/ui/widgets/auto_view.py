@@ -232,5 +232,8 @@ def _format_ctx_value(value: Any) -> str:
             return f"[{len(value)} items]"
         return ", ".join(str(x) for x in value) if value else "[]"
     if isinstance(value, dict):
-        return json.dumps(value)[:48]
+        return json.dumps(
+            value,
+            default=lambda v: getattr(v, "__name__", None) or str(v),
+        )[:48]
     return str(value)

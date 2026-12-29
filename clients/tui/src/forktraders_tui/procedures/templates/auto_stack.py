@@ -72,10 +72,33 @@ class AutoStack(SpaceTradersFSM):
     def _ns(self) -> dict[str, Any]:
         ns = getattr(self.ctx, "autostack", None)
         if not isinstance(ns, dict):
-            ns = {"queue": [], "last_target": None}
+            ns = {"queue": [], "last_target": None, "procs": {}}
             self.ctx.autostack = ns
         ns.setdefault("queue", [])
+        ns.setdefault("procs", {})
         return ns
+
+    def register_proc(
+        self,
+        fn: Any,
+        ref: int | None = None,
+        *,
+        append: bool = False,
+    ) -> int:
+        """Register a callable in `ctx.autostack.procs` under a 5-digit int `ref`."""
+        import random
+
+        procs = self._ns()["procs"]
+        if ref is None:
+            while True:
+                candidate = random.randint(10000, 99999)
+                if candidate not in procs and str(candidate) not in procs:
+                    ref = candidate
+                    break
+        procs[ref] = fn
+        if append:
+            self._ns()["queue"].append({"op": "call", "ref": ref})
+        return ref
 
     def on_attach(self) -> None:
         super().on_attach()
@@ -254,6 +277,25 @@ class AutoStack(SpaceTradersFSM):
             self.api.log(f"[autostack] Switching to {target}")
             await self.api.switch_to(target)
             return "empty"
+
+        if op == "call":
+            ref = task.get("ref")
+            procs = ns.get("procs") or {}
+            fn = procs.get(ref) if isinstance(procs, dict) else None
+            if fn is None and isinstance(procs, dict) and ref is not None:
+                fn = procs.get(str(ref))
+            if not callable(fn):
+                self.api.log(
+                    f"[autostack] Missing or non-callable proc ref: {ref!r}",
+                    level="WARN",
+                )
+                return "step_done"
+            res = await self._invoke(fn)
+            if isinstance(res, str) and res:
+                return res
+            if self.in_transit():
+                return "wait_arrival"
+            return "step_done"
 
         self.api.log(f"[autostack] Unknown op: {op!r}", level="WARN")
         return "step_done"

@@ -248,7 +248,7 @@ class ProcedureContext:
     @property
     def client(self) -> Any:
         """Underlying raw HTTP client from the store."""
-        return self._store.client
+        return getattr(self._store, "client", None)
 
     def scope(self) -> dict[str, Any]:
         """Return the shared live runtime bindings used by both FSM DI and the REPL."""
@@ -256,7 +256,7 @@ class ProcedureContext:
 
         return {
             "api": self,
-            "client": self._store.client,
+            "client": self.client,
             "ctx": self._ship_ctx,
             "ship": self.ship,
             "wp": self.wp,

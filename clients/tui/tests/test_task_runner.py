@@ -241,3 +241,42 @@ async def test_auto_stack_uses_autostack_namespace_and_executes_sequence() -> No
     assert proc.ctx.autostack["queue"] == []
 
 
+async def test_auto_stack_call_op_with_int_ref_and_di() -> None:
+    from forktraders_tui.procedures.templates.auto_stack import AutoStack
+    from forktraders_tui.ui.widgets.auto_view import _format_ctx_value
+
+    store = _FakeStore()
+    bus = EventBus()
+    runner = ProcedureRunner(store, bus)  # type: ignore[arg-type]
+    proc = AutoStack()
+    await runner.attach("SHIP-1", proc)
+    await asyncio.sleep(0.02)
+
+    seen: list[tuple[str, int]] = []
+
+    async def custom_step(ship: Any, ctx: Any) -> None:
+        seen.append((ship.symbol, len(ctx.autostack.procs)))
+
+    proc.ctx.autostack.procs[74631] = custom_step
+    proc.ctx.autostack.queue.append({"op": "call", "ref": 74631})
+
+    auto_ref = proc.register_proc(lambda api: seen.append((api.ship_symbol, 99)), append=True)
+    assert isinstance(auto_ref, int)
+    assert 10000 <= auto_ref <= 99999
+
+    # Formatting ctx with callable values must not crash UI rendering
+    rendered_all = _format_ctx_value(proc.ctx.autostack.to_dict())
+    assert rendered_all.startswith('{"queue":')
+    rendered_procs = _format_ctx_value(proc.ctx.autostack.procs.to_dict())
+    assert "custom_step" in rendered_procs
+
+    await runner.fire_ui_event("SHIP-1", "resume")
+    await asyncio.sleep(0.05)
+
+    assert ("SHIP-1", 2) in seen
+    assert ("SHIP-1", 99) in seen
+    assert proc.current == "idle"
+    assert proc.ctx.autostack["queue"] == []
+
+
+

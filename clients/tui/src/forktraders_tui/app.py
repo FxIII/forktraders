@@ -794,12 +794,6 @@ class ForkTradersTuiApp(App[None]):
 
         if self._chord_state in ("CHOOSING_TARGET", "TRANSFER_TARGET_SHIP"):
             bar.add_class("-active")
-            if self._chord_verb == "install":
-                choices = " ".join(
-                    f"{letter}:{item['symbol']}" for letter, item in self._chord_hints.items()
-                )
-                bar.update(f"CMD: [INSTALL] > {choices} | 1-4: Tab | Esc: annulla")
-                return
             cur_page, total_pages = (
                 page_info
                 if page_info is not None
@@ -1336,34 +1330,22 @@ class ForkTradersTuiApp(App[None]):
         )
 
     def _start_shipyard_install_chord(self) -> None:
+        base = self._base_screen()
         ship = self._selected_ship()
-        if ship is None or ship.get("nav", {}).get("status") != "DOCKED":
+        if base is None or ship is None or ship.get("nav", {}).get("status") != "DOCKED":
             self._cancel_chord(notice="Nessun target disponibile")
             return
-        inventory = ship.get("cargo", {}).get("inventory", [])
-        installables: list[dict[str, str]] = []
-        if isinstance(inventory, list):
-            for item in inventory:
-                if not isinstance(item, dict):
-                    continue
-                sym = str(item.get("symbol") or "")
-                units = int(item.get("units") or 0)
-                if units <= 0:
-                    continue
-                if sym.startswith("MODULE_"):
-                    installables.append({"symbol": sym, "kind": "module"})
-                elif sym.startswith("MOUNT_"):
-                    installables.append({"symbol": sym, "kind": "mount"})
-        hints = {
-            _HINT_LETTERS[i]: entry
-            for i, entry in enumerate(installables[: len(_HINT_LETTERS)])
-        }
+        sv = base.query_one("#shipyard-view", ShipyardView)
+        if not sv._available:
+            self._cancel_chord(notice="Nessun modulo/mount nel cargo")
+            return
         self._clear_all_hints()
+        hints = sv.set_hints("available")
         self._enter_target_chord(
             verb="install",
             label="INSTALL",
-            widget=None,
-            target=None,
+            widget=sv,
+            target="available",
             hints=hints,
             context={"ship_symbol": str(ship["symbol"])},
         )
@@ -1375,25 +1357,18 @@ class ForkTradersTuiApp(App[None]):
             self._cancel_chord(notice="Nessun target disponibile")
             return
         sv = base.query_one("#shipyard-view", ShipyardView)
-        mounts_focused = sv.query_one("#mounts-table", DataTable).has_focus
-        if mounts_focused and sv._mounts:
-            target = "mounts"
-        elif sv._modules:
-            target = "modules"
-        elif sv._mounts:
-            target = "mounts"
-        else:
+        if not sv._installed:
             self._cancel_chord(notice="Nessun target disponibile")
             return
         self._clear_all_hints()
-        hints = sv.set_hints(target)
+        hints = sv.set_hints("installed")
         self._enter_target_chord(
             verb="remove",
-            label=f"REMOVE {target.upper()}",
+            label="REMOVE",
             widget=sv,
-            target=target,
+            target="installed",
             hints=hints,
-            context={"ship_symbol": str(ship["symbol"]), "kind": target},
+            context={"ship_symbol": str(ship["symbol"])},
         )
 
     # --- Chord resolution ---
@@ -1630,14 +1605,14 @@ class ForkTradersTuiApp(App[None]):
         if verb == "remove":
             entry = target_payload
             ship_sym = str(ctx.get("ship_symbol") or "")
-            kind = str(ctx.get("kind") or "")
             self._cancel_chord()
             if not isinstance(entry, dict) or not ship_sym:
                 return
             sym = str(entry.get("symbol") or "")
-            if kind == "modules" and sym:
+            kind = entry.get("kind")
+            if kind == "module" and sym:
                 self.run_worker(self._execute_remove_module(ship_sym, sym))
-            elif kind == "mounts" and sym:
+            elif kind == "mount" and sym:
                 self.run_worker(self._execute_remove_mount(ship_sym, sym))
             return
 

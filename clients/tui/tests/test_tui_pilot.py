@@ -742,6 +742,65 @@ async def test_shipyard_scrap_uppercase_X_confirm_y_and_n() -> None:
 
 
 @pytest.mark.asyncio
+async def test_shipyard_outfit_install_and_remove_chords() -> None:
+    client = _make_mock_client()
+    client.install_module = AsyncMock(return_value={})
+    client.install_mount = AsyncMock(return_value={})
+    client.remove_module = AsyncMock(return_value={})
+    client.remove_mount = AsyncMock(return_value={})
+
+    profile = TuiProfile(base_url="http://localhost:8080", token="jwt-123", agent_symbol="TESTER")
+    app = ForkTradersTuiApp(profile=profile, client=client, auto_connect_socket=False)
+
+    async with app.run_test(size=(140, 42)) as pilot:
+        await pilot.pause()
+        ship = app.store.ships["TESTER-1"]
+        ship["modules"] = [{"symbol": "MODULE_CARGO_HOLD_I", "name": "Cargo Hold I", "capacity": 15}]
+        ship["mounts"] = [{"symbol": "MOUNT_MINING_LASER_I", "name": "Mining Laser I", "strength": 3}]
+        ship["cargo"] = {
+            "capacity": 40,
+            "units": 2,
+            "inventory": [
+                {"symbol": "MODULE_WARP_DRIVE_I", "name": "Warp Drive I", "units": 1},
+                {"symbol": "MOUNT_SURVEYOR_I", "name": "Surveyor I", "units": 1},
+            ],
+        }
+        app._refresh_all_views()
+        await pilot.press("4")
+        await pilot.pause()
+
+        # 'i' + 'a' installs first available item from cargo (MODULE_WARP_DRIVE_I)
+        await pilot.press("i")
+        await pilot.pause()
+        assert app._chord_verb == "install"
+        await pilot.press("a")
+        await pilot.pause()
+        client.install_module.assert_awaited_once_with("TESTER-1", "MODULE_WARP_DRIVE_I")
+
+        # 'i' + 'b' installs second available item from cargo (MOUNT_SURVEYOR_I)
+        await pilot.press("i")
+        await pilot.pause()
+        await pilot.press("b")
+        await pilot.pause()
+        client.install_mount.assert_awaited_once_with("TESTER-1", "MOUNT_SURVEYOR_I")
+
+        # 'u' + 'a' removes first installed item (MODULE_CARGO_HOLD_I)
+        await pilot.press("u")
+        await pilot.pause()
+        assert app._chord_verb == "remove"
+        await pilot.press("a")
+        await pilot.pause()
+        client.remove_module.assert_awaited_once_with("TESTER-1", "MODULE_CARGO_HOLD_I")
+
+        # 'u' + 'b' removes second installed item (MOUNT_MINING_LASER_I)
+        await pilot.press("u")
+        await pilot.pause()
+        await pilot.press("b")
+        await pilot.pause()
+        client.remove_mount.assert_awaited_once_with("TESTER-1", "MOUNT_MINING_LASER_I")
+
+
+@pytest.mark.asyncio
 async def test_fleet_chord_f_plus_hint_switches_ship() -> None:
     client = _make_mock_client()
     profile = TuiProfile(base_url="http://localhost:8080", token="jwt-123", agent_symbol="TESTER")

@@ -11,7 +11,7 @@ from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical
 from textual.message import Message
-from textual.widgets import Button, DataTable, Input, Static
+from textual.widgets import Button, DataTable, Static
 
 from forktraders_tui.ui.widgets.paged_table import PagedDataTable, apply_page_boundary
 
@@ -64,13 +64,13 @@ class ShipyardView(Vertical):
         height: 1fr;
     }
 
-    ShipyardView #modules-panel {
+    ShipyardView #installed-panel {
         width: 1fr;
         height: 1fr;
         margin-right: 1;
     }
 
-    ShipyardView #mounts-panel {
+    ShipyardView #available-panel {
         width: 1fr;
         height: 1fr;
     }
@@ -110,18 +110,11 @@ class ShipyardView(Vertical):
 
     ShipyardView .action-bar Button {
         margin-right: 1;
-        height: 1;
-        border: none;
-    }
-
-    ShipyardView .outfit-input {
-        width: 1fr;
-        height: 1;
-        background: #090d0c;
-        border: none;
+        min-width: 0;
+        width: auto;
         padding: 0 1;
-        color: #39ff9c;
-        margin-right: 1;
+        height: 1;
+        border: none !important;
     }
     """
 
@@ -216,20 +209,20 @@ class ShipyardView(Vertical):
         self._catalog_ships: list[dict[str, Any]] = []
         self._catalog_keys: list[str] = []
         self._visible_catalog_ships: list[dict[str, Any]] = []
-        self._modules: list[dict[str, Any]] = []
-        self._module_keys: list[str] = []
-        self._visible_modules: list[dict[str, Any]] = []
-        self._mounts: list[dict[str, Any]] = []
-        self._mount_keys: list[str] = []
-        self._visible_mounts: list[dict[str, Any]] = []
+        self._installed: list[dict[str, Any]] = []
+        self._installed_keys: list[str] = []
+        self._visible_installed: list[dict[str, Any]] = []
+        self._available: list[dict[str, Any]] = []
+        self._available_keys: list[str] = []
+        self._visible_available: list[dict[str, Any]] = []
         self._live_shipyard: bool = False
         self._page_size: int | None = page_size
         self._catalog_page: int = 0
-        self._modules_page: int = 0
-        self._mounts_page: int = 0
+        self._installed_page: int = 0
+        self._available_page: int = 0
         self._catalog_hints: dict[str, str] = {}
-        self._module_hints: dict[str, str] = {}
-        self._mount_hints: dict[str, str] = {}
+        self._installed_hints: dict[str, str] = {}
+        self._available_hints: dict[str, str] = {}
         self._active_hint_target: str | None = None
 
     def compose(self) -> ComposeResult:
@@ -250,42 +243,30 @@ class ShipyardView(Vertical):
                 yield Button("Scrap \\[[b u #ffb000]X[/]]", id="btn-scrap", variant="error", disabled=True)
 
         with Horizontal(id="shipyard-outfit-row"):
-            with Vertical(classes="section-panel", id="modules-panel"):
-                yield Static("INSTALLED MODULES", classes="section-title", id="modules-header")
-                yield PagedDataTable(id="modules-table", cursor_type="row")
-                with Horizontal(classes="action-bar", id="modules-actions"):
-                    yield Input(
-                        placeholder="MODULE_* symbol",
-                        classes="outfit-input",
-                        id="module-install-input",
-                    )
-                    yield Button("+ [b u #ffb000]I[/]nstall", id="btn-install-module", variant="success", disabled=True)
-                    yield Button("- Remove \\[[b u #ffb000]u[/]]", id="btn-remove-module", variant="error", disabled=True)
+            with Vertical(classes="section-panel", id="installed-panel"):
+                yield Static("INSTALLED OUTFIT", classes="section-title", id="installed-header")
+                yield PagedDataTable(id="installed-table", cursor_type="row")
+                with Horizontal(classes="action-bar", id="installed-actions"):
+                    yield Button("- Remove \\[[b u #ffb000]u[/]]", id="btn-remove-outfit", variant="error", disabled=True)
 
-            with Vertical(classes="section-panel", id="mounts-panel"):
-                yield Static("INSTALLED MOUNTS", classes="section-title", id="mounts-header")
-                yield PagedDataTable(id="mounts-table", cursor_type="row")
-                with Horizontal(classes="action-bar", id="mounts-actions"):
-                    yield Input(
-                        placeholder="MOUNT_* symbol",
-                        classes="outfit-input",
-                        id="mount-install-input",
-                    )
-                    yield Button("+ [b u #ffb000]I[/]nstall", id="btn-install-mount", variant="success", disabled=True)
-                    yield Button("- Remove \\[[b u #ffb000]u[/]]", id="btn-remove-mount", variant="error", disabled=True)
+            with Vertical(classes="section-panel", id="available-panel"):
+                yield Static("AVAILABLE (CARGO)", classes="section-title", id="available-header")
+                yield PagedDataTable(id="available-table", cursor_type="row")
+                with Horizontal(classes="action-bar", id="available-actions"):
+                    yield Button("+ [b u #ffb000]I[/]nstall", id="btn-install-outfit", variant="success", disabled=True)
 
     def on_mount(self) -> None:
         ships_table = self.query_one("#shipyard-ships-table", DataTable)
         ships_table.add_column("", width=2, key="_hint")
         ships_table.add_columns("TYPE", "NAME", "PRICE (CR)", "SUPPLY", "SPEC")
 
-        modules_table = self.query_one("#modules-table", DataTable)
-        modules_table.add_column("", width=2, key="_hint")
-        modules_table.add_columns("SYMBOL", "NAME", "CAP/RNG")
+        installed_table = self.query_one("#installed-table", DataTable)
+        installed_table.add_column("", width=2, key="_hint")
+        installed_table.add_columns("SYMBOL", "NAME", "STAT")
 
-        mounts_table = self.query_one("#mounts-table", DataTable)
-        mounts_table.add_column("", width=2, key="_hint")
-        mounts_table.add_columns("SYMBOL", "NAME", "STR")
+        available_table = self.query_one("#available-table", DataTable)
+        available_table.add_column("", width=2, key="_hint")
+        available_table.add_columns("SYMBOL", "NAME", "QTY")
 
         self._render_state()
 
@@ -299,25 +280,25 @@ class ShipyardView(Vertical):
         return default
 
     def _total_pages(self, target: str) -> int:
-        if target == "modules":
-            page_size = self._effective_page_size("#modules-table")
-            return max(1, math.ceil(len(self._modules) / page_size))
-        if target == "mounts":
-            page_size = self._effective_page_size("#mounts-table")
-            return max(1, math.ceil(len(self._mounts) / page_size))
+        if target == "installed":
+            page_size = self._effective_page_size("#installed-table")
+            return max(1, math.ceil(len(self._installed) / page_size))
+        if target == "available":
+            page_size = self._effective_page_size("#available-table")
+            return max(1, math.ceil(len(self._available) / page_size))
         page_size = self._effective_page_size("#shipyard-ships-table")
         return max(1, math.ceil(len(self._catalog_ships) / page_size))
 
     def _resolve_page_target(self, target: str | None = None) -> str:
-        valid_targets = ("catalog", "modules", "mounts")
+        valid_targets = ("catalog", "installed", "available")
         resolved = target if target in valid_targets else None
         if resolved is None and self._active_hint_target in valid_targets:
             resolved = self._active_hint_target
         if resolved is None and self.is_mounted:
-            if self.query_one("#modules-table", DataTable).has_focus:
-                resolved = "modules"
-            elif self.query_one("#mounts-table", DataTable).has_focus:
-                resolved = "mounts"
+            if self.query_one("#installed-table", DataTable).has_focus:
+                resolved = "installed"
+            elif self.query_one("#available-table", DataTable).has_focus:
+                resolved = "available"
             elif self.query_one("#shipyard-ships-table", DataTable).has_focus:
                 resolved = "catalog"
         if resolved is None:
@@ -332,12 +313,12 @@ class ShipyardView(Vertical):
     def _step_page(self, delta: int, target: str | None = None) -> tuple[int, int]:
         resolved = self._resolve_page_target(target)
         total_pages = self._total_pages(resolved)
-        if resolved == "modules":
-            self._modules_page = (self._modules_page + delta) % total_pages
-            current = self._modules_page + 1
-        elif resolved == "mounts":
-            self._mounts_page = (self._mounts_page + delta) % total_pages
-            current = self._mounts_page + 1
+        if resolved == "installed":
+            self._installed_page = (self._installed_page + delta) % total_pages
+            current = self._installed_page + 1
+        elif resolved == "available":
+            self._available_page = (self._available_page + delta) % total_pages
+            current = self._available_page + 1
         else:
             self._catalog_page = (self._catalog_page + delta) % total_pages
             current = self._catalog_page + 1
@@ -347,18 +328,18 @@ class ShipyardView(Vertical):
         return (current, total_pages)
 
     def next_page(self, target: str | None = None) -> tuple[int, int]:
-        """Advance to the next page for `'catalog'`, `'modules'`, or `'mounts'` (wrapping to page 1)."""
+        """Advance to the next page for `'catalog'`, `'installed'`, or `'available'` (wrapping to page 1)."""
         return self._step_page(1, target)
 
     def prev_page(self, target: str | None = None) -> tuple[int, int]:
-        """Go to the previous page for `'catalog'`, `'modules'`, or `'mounts'` (wrapping to the last page)."""
+        """Go to the previous page for `'catalog'`, `'installed'`, or `'available'` (wrapping to the last page)."""
         return self._step_page(-1, target)
 
     def on_paged_data_table_page_boundary(self, event: PagedDataTable.PageBoundary) -> None:
         table_targets = {
             "shipyard-ships-table": "catalog",
-            "modules-table": "modules",
-            "mounts-table": "mounts",
+            "installed-table": "installed",
+            "available-table": "available",
         }
         target = table_targets.get(event.table.id or "")
         if target is None:
@@ -376,25 +357,25 @@ class ShipyardView(Vertical):
         *,
         predicate: Callable[[dict[str, Any]], bool] | None = None,
     ) -> dict[str, dict[str, Any]]:
-        """Assign or apply global a..z hints across all pages for `'catalog'`, `'modules'`, or `'mounts'`."""
+        """Assign or apply global a..z hints across all pages for `'catalog'`, `'installed'`, or `'available'`."""
         self._catalog_hints = {}
-        self._module_hints = {}
-        self._mount_hints = {}
+        self._installed_hints = {}
+        self._available_hints = {}
         self._active_hint_target = target
         result: dict[str, dict[str, Any]] = {}
 
-        if target == "modules":
+        if target == "installed":
             keys, items, store, sym_field = (
-                self._module_keys,
-                self._modules,
-                self._module_hints,
+                self._installed_keys,
+                self._installed,
+                self._installed_hints,
                 "symbol",
             )
-        elif target == "mounts":
+        elif target == "available":
             keys, items, store, sym_field = (
-                self._mount_keys,
-                self._mounts,
-                self._mount_hints,
+                self._available_keys,
+                self._available,
+                self._available_hints,
                 "symbol",
             )
         else:
@@ -427,17 +408,17 @@ class ShipyardView(Vertical):
         return result
 
     def clear_hints(self) -> None:
-        """Remove all active hint badges from shipyard, modules, and mounts tables."""
+        """Remove all active hint badges from shipyard, installed, and available tables."""
         if (
             not self._catalog_hints
-            and not self._module_hints
-            and not self._mount_hints
+            and not self._installed_hints
+            and not self._available_hints
             and self._active_hint_target is None
         ):
             return
         self._catalog_hints = {}
-        self._module_hints = {}
-        self._mount_hints = {}
+        self._installed_hints = {}
+        self._available_hints = {}
         self._active_hint_target = None
         if self.is_mounted:
             self._render_state()
@@ -498,10 +479,10 @@ class ShipyardView(Vertical):
                         self._catalog_ships.append({"type": stype})
                         self._catalog_keys.append(f"{stype}:{idx}")
 
-        self._modules = []
-        self._module_keys = []
-        self._mounts = []
-        self._mount_keys = []
+        self._installed = []
+        self._installed_keys = []
+        self._available = []
+        self._available_keys = []
         if isinstance(ship, dict):
             modules = ship.get("modules", [])
             if isinstance(modules, list):
@@ -511,8 +492,16 @@ class ShipyardView(Vertical):
                     sym = str(mod.get("symbol") or "")
                     if not sym:
                         continue
-                    self._modules.append(mod)
-                    self._module_keys.append(f"{sym}:{idx}")
+                    cap = mod.get("capacity")
+                    rng = mod.get("range")
+                    stat = f"C:{cap}" if cap is not None else (f"R:{rng}" if rng is not None else "-")
+                    self._installed.append({
+                        "kind": "module",
+                        "symbol": sym,
+                        "name": str(mod.get("name") or sym),
+                        "stat": stat,
+                    })
+                    self._installed_keys.append(f"mod:{sym}:{idx}")
 
             mounts = ship.get("mounts", [])
             if isinstance(mounts, list):
@@ -522,8 +511,38 @@ class ShipyardView(Vertical):
                     sym = str(mnt.get("symbol") or "")
                     if not sym:
                         continue
-                    self._mounts.append(mnt)
-                    self._mount_keys.append(f"{sym}:{idx}")
+                    strength = mnt.get("strength")
+                    stat = f"S:{strength}" if strength is not None else "-"
+                    self._installed.append({
+                        "kind": "mount",
+                        "symbol": sym,
+                        "name": str(mnt.get("name") or sym),
+                        "stat": stat,
+                    })
+                    self._installed_keys.append(f"mnt:{sym}:{idx}")
+
+            inventory = ship.get("cargo", {}).get("inventory", [])
+            if isinstance(inventory, list):
+                for idx, item in enumerate(inventory):
+                    if not isinstance(item, dict):
+                        continue
+                    sym = str(item.get("symbol") or "")
+                    units = int(item.get("units") or 0)
+                    if units <= 0:
+                        continue
+                    if sym.startswith("MODULE_"):
+                        kind = "module"
+                    elif sym.startswith("MOUNT_"):
+                        kind = "mount"
+                    else:
+                        continue
+                    self._available.append({
+                        "kind": kind,
+                        "symbol": sym,
+                        "name": str(item.get("name") or sym),
+                        "units": units,
+                    })
+                    self._available_keys.append(f"{kind}:{sym}:{idx}")
 
     def _render_state(self) -> None:
         self._sync_data()
@@ -535,10 +554,10 @@ class ShipyardView(Vertical):
         ships_table = self.query_one("#shipyard-ships-table", DataTable)
         service_header = self.query_one("#service-header", Static)
         quotes_label = self.query_one("#shipyard-quotes", Static)
-        modules_header = self.query_one("#modules-header", Static)
-        modules_table = self.query_one("#modules-table", DataTable)
-        mounts_header = self.query_one("#mounts-header", Static)
-        mounts_table = self.query_one("#mounts-table", DataTable)
+        installed_header = self.query_one("#installed-header", Static)
+        installed_table = self.query_one("#installed-table", DataTable)
+        available_header = self.query_one("#available-header", Static)
+        available_table = self.query_one("#available-table", DataTable)
 
         # --- Shipyard Catalog ---
         cat_page_size = self._effective_page_size("#shipyard-ships-table")
@@ -658,74 +677,68 @@ class ShipyardView(Vertical):
             service_header.update("REPAIR & SCRAP // NO SHIP SELECTED")
             quotes_label.update("Select a docked ship at a shipyard to inspect quotes.")
 
-        # --- Modules & Mounts ---
-        mod_page_size = self._effective_page_size("#modules-table")
-        mod_total_pages = max(1, math.ceil(len(self._modules) / mod_page_size))
-        self._modules_page = min(self._modules_page, mod_total_pages - 1)
-        mod_start = self._modules_page * mod_page_size
-        self._visible_modules = self._modules[mod_start : mod_start + mod_page_size]
-        visible_module_keys = self._module_keys[mod_start : mod_start + mod_page_size]
-        modules_header.update(_with_page("INSTALLED MODULES", self._modules_page, mod_total_pages))
+        # --- Installed & Available Outfit ---
+        inst_page_size = self._effective_page_size("#installed-table")
+        inst_total_pages = max(1, math.ceil(len(self._installed) / inst_page_size))
+        self._installed_page = min(self._installed_page, inst_total_pages - 1)
+        inst_start = self._installed_page * inst_page_size
+        self._visible_installed = self._installed[inst_start : inst_start + inst_page_size]
+        visible_installed_keys = self._installed_keys[inst_start : inst_start + inst_page_size]
+        installed_header.update(_with_page("INSTALLED OUTFIT", self._installed_page, inst_total_pages))
 
-        prev_mod_row = modules_table.cursor_row if modules_table.row_count > 0 else 0
-        permanent_modules = {
+        prev_inst_row = installed_table.cursor_row if installed_table.row_count > 0 else 0
+        permanent_installed = {
             key: HINT_LETTERS[idx]
-            for idx, key in enumerate(self._module_keys)
+            for idx, key in enumerate(self._installed_keys)
             if idx < len(HINT_LETTERS)
         }
-        with modules_table.prevent(DataTable.RowHighlighted, DataTable.RowSelected):
-            modules_table.clear()
-            for key, mod in zip(visible_module_keys, self._visible_modules):
-                sym = str(mod.get("symbol") or "")
-                cap = mod.get("capacity")
-                rng = mod.get("range")
-                meta = f"C:{cap}" if cap is not None else (f"R:{rng}" if rng is not None else "-")
-                active_hint = self._module_hints.get(key)
-                modules_table.add_row(
+        with installed_table.prevent(DataTable.RowHighlighted, DataTable.RowSelected):
+            installed_table.clear()
+            for key, item in zip(visible_installed_keys, self._visible_installed):
+                active_hint = self._installed_hints.get(key)
+                installed_table.add_row(
                     _hint_cell(
-                        active_hint or permanent_modules.get(key),
+                        active_hint or permanent_installed.get(key),
                         active=active_hint is not None,
                     ),
-                    sym,
-                    str(mod.get("name") or sym),
-                    meta,
+                    str(item["symbol"]),
+                    str(item["name"]),
+                    str(item["stat"]),
                     key=key,
                 )
-            if modules_table.row_count > 0:
-                modules_table.move_cursor(row=min(prev_mod_row, modules_table.row_count - 1))
+            if installed_table.row_count > 0:
+                installed_table.move_cursor(row=min(prev_inst_row, installed_table.row_count - 1))
 
-        mnt_page_size = self._effective_page_size("#mounts-table")
-        mnt_total_pages = max(1, math.ceil(len(self._mounts) / mnt_page_size))
-        self._mounts_page = min(self._mounts_page, mnt_total_pages - 1)
-        mnt_start = self._mounts_page * mnt_page_size
-        self._visible_mounts = self._mounts[mnt_start : mnt_start + mnt_page_size]
-        visible_mount_keys = self._mount_keys[mnt_start : mnt_start + mnt_page_size]
-        mounts_header.update(_with_page("INSTALLED MOUNTS", self._mounts_page, mnt_total_pages))
+        avail_page_size = self._effective_page_size("#available-table")
+        avail_total_pages = max(1, math.ceil(len(self._available) / avail_page_size))
+        self._available_page = min(self._available_page, avail_total_pages - 1)
+        avail_start = self._available_page * avail_page_size
+        self._visible_available = self._available[avail_start : avail_start + avail_page_size]
+        visible_available_keys = self._available_keys[avail_start : avail_start + avail_page_size]
+        available_header.update(_with_page("AVAILABLE (CARGO)", self._available_page, avail_total_pages))
 
-        prev_mnt_row = mounts_table.cursor_row if mounts_table.row_count > 0 else 0
-        permanent_mounts = {
+        prev_avail_row = available_table.cursor_row if available_table.row_count > 0 else 0
+        permanent_available = {
             key: HINT_LETTERS[idx]
-            for idx, key in enumerate(self._mount_keys)
+            for idx, key in enumerate(self._available_keys)
             if idx < len(HINT_LETTERS)
         }
-        with mounts_table.prevent(DataTable.RowHighlighted, DataTable.RowSelected):
-            mounts_table.clear()
-            for key, mnt in zip(visible_mount_keys, self._visible_mounts):
-                sym = str(mnt.get("symbol") or "")
-                strength = mnt.get("strength")
-                active_hint = self._mount_hints.get(key)
-                mounts_table.add_row(
+        with available_table.prevent(DataTable.RowHighlighted, DataTable.RowSelected):
+            available_table.clear()
+            for key, item in zip(visible_available_keys, self._visible_available):
+                active_hint = self._available_hints.get(key)
+                available_table.add_row(
                     _hint_cell(
-                        active_hint or permanent_mounts.get(key),
+                        active_hint or permanent_available.get(key),
                         active=active_hint is not None,
                     ),
-                    sym,
-                    str(mnt.get("name") or sym),
-                    str(strength) if strength is not None else "-",
+                    str(item["symbol"]),
+                    str(item["name"]),
+                    str(item["units"]),
                     key=key,
                 )
-            if mounts_table.row_count > 0:
-                mounts_table.move_cursor(row=min(prev_mnt_row, mounts_table.row_count - 1))
+            if available_table.row_count > 0:
+                available_table.move_cursor(row=min(prev_avail_row, available_table.row_count - 1))
 
         # --- Button Enablement ---
         self.query_one("#btn-buy-ship", Button).disabled = not (
@@ -735,13 +748,11 @@ class ShipyardView(Vertical):
         self.query_one("#btn-repair", Button).disabled = not ship_docked
         self.query_one("#btn-scrap-quote", Button).disabled = not ship_docked
         self.query_one("#btn-scrap", Button).disabled = not ship_docked
-        self.query_one("#btn-install-module", Button).disabled = not ship_docked
-        self.query_one("#btn-remove-module", Button).disabled = not (
-            ship_docked and bool(self._modules)
+        self.query_one("#btn-remove-outfit", Button).disabled = not (
+            ship_docked and bool(self._installed)
         )
-        self.query_one("#btn-install-mount", Button).disabled = not ship_docked
-        self.query_one("#btn-remove-mount", Button).disabled = not (
-            ship_docked and bool(self._mounts)
+        self.query_one("#btn-install-outfit", Button).disabled = not (
+            ship_docked and bool(self._available)
         )
 
     @staticmethod
@@ -766,40 +777,27 @@ class ShipyardView(Vertical):
             return self._visible_catalog_ships[0]
         return self._catalog_ships[0]
 
-    def _selected_module(self) -> dict[str, Any] | None:
-        if not self._modules:
+    def _selected_installed(self) -> dict[str, Any] | None:
+        if not self._installed:
             return None
-        table = self.query_one("#modules-table", DataTable)
+        table = self.query_one("#installed-table", DataTable)
         idx = table.cursor_row
-        if 0 <= idx < len(self._visible_modules):
-            return self._visible_modules[idx]
-        if self._visible_modules:
-            return self._visible_modules[0]
-        return self._modules[0]
+        if 0 <= idx < len(self._visible_installed):
+            return self._visible_installed[idx]
+        if self._visible_installed:
+            return self._visible_installed[0]
+        return self._installed[0]
 
-    def _selected_mount(self) -> dict[str, Any] | None:
-        if not self._mounts:
+    def _selected_available(self) -> dict[str, Any] | None:
+        if not self._available:
             return None
-        table = self.query_one("#mounts-table", DataTable)
+        table = self.query_one("#available-table", DataTable)
         idx = table.cursor_row
-        if 0 <= idx < len(self._visible_mounts):
-            return self._visible_mounts[idx]
-        if self._visible_mounts:
-            return self._visible_mounts[0]
-        return self._mounts[0]
-
-    def _first_cargo_symbol_with_prefix(self, prefix: str) -> str:
-        if not isinstance(self._ship, dict):
-            return ""
-        inventory = self._ship.get("cargo", {}).get("inventory", [])
-        if not isinstance(inventory, list):
-            return ""
-        for item in inventory:
-            if isinstance(item, dict):
-                sym = str(item.get("symbol") or "")
-                if sym.startswith(prefix) and int(item.get("units") or 0) > 0:
-                    return sym
-        return ""
+        if 0 <= idx < len(self._visible_available):
+            return self._visible_available[idx]
+        if self._visible_available:
+            return self._visible_available[0]
+        return self._available[0]
 
     def action_buy_ship(self) -> None:
         if not self._live_shipyard:
@@ -853,41 +851,29 @@ class ShipyardView(Vertical):
             )
         elif btn_id == "btn-scrap":
             self.action_scrap()
-        elif btn_id == "btn-install-module" and isinstance(self._ship, dict):
-            inp = self.query_one("#module-install-input", Input)
-            sym = inp.value.strip().upper() or self._first_cargo_symbol_with_prefix("MODULE_")
-            if sym:
-                self.post_message(
-                    self.InstallModuleRequested(
-                        ship_symbol=str(self._ship["symbol"]),
-                        module_symbol=sym,
+        elif btn_id == "btn-install-outfit" and isinstance(self._ship, dict):
+            entry = self._selected_available()
+            if entry:
+                ship_sym = str(self._ship["symbol"])
+                sym = str(entry["symbol"])
+                if entry.get("kind") == "module":
+                    self.post_message(
+                        self.InstallModuleRequested(ship_symbol=ship_sym, module_symbol=sym)
                     )
-                )
-        elif btn_id == "btn-remove-module" and isinstance(self._ship, dict):
-            mod = self._selected_module()
-            if mod:
-                self.post_message(
-                    self.RemoveModuleRequested(
-                        ship_symbol=str(self._ship["symbol"]),
-                        module_symbol=str(mod["symbol"]),
+                elif entry.get("kind") == "mount":
+                    self.post_message(
+                        self.InstallMountRequested(ship_symbol=ship_sym, mount_symbol=sym)
                     )
-                )
-        elif btn_id == "btn-install-mount" and isinstance(self._ship, dict):
-            inp = self.query_one("#mount-install-input", Input)
-            sym = inp.value.strip().upper() or self._first_cargo_symbol_with_prefix("MOUNT_")
-            if sym:
-                self.post_message(
-                    self.InstallMountRequested(
-                        ship_symbol=str(self._ship["symbol"]),
-                        mount_symbol=sym,
+        elif btn_id == "btn-remove-outfit" and isinstance(self._ship, dict):
+            entry = self._selected_installed()
+            if entry:
+                ship_sym = str(self._ship["symbol"])
+                sym = str(entry["symbol"])
+                if entry.get("kind") == "module":
+                    self.post_message(
+                        self.RemoveModuleRequested(ship_symbol=ship_sym, module_symbol=sym)
                     )
-                )
-        elif btn_id == "btn-remove-mount" and isinstance(self._ship, dict):
-            mnt = self._selected_mount()
-            if mnt:
-                self.post_message(
-                    self.RemoveMountRequested(
-                        ship_symbol=str(self._ship["symbol"]),
-                        mount_symbol=str(mnt["symbol"]),
+                elif entry.get("kind") == "mount":
+                    self.post_message(
+                        self.RemoveMountRequested(ship_symbol=ship_sym, mount_symbol=sym)
                     )
-                )

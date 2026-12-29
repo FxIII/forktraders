@@ -358,3 +358,60 @@ def test_plan_fastest_route_chooses_cruise_or_burn_refuel_and_tracks_fuel() -> N
     assert plan_fastest_route(ship, waypoints, "X1-FAR") is None
 
 
+@pytest.mark.asyncio
+async def test_resync_all_clears_stale_and_refreshes_details() -> None:
+    from forktraders_tui.procedures.lib import resync_all
+
+    refreshed_details: list[tuple[str, str]] = []
+    refresh_all_calls = 0
+
+    class _MockStore:
+        def __init__(self) -> None:
+            self.markets: dict[str, Any] = {"OLD-MKT": {"symbol": "OLD-MKT"}}
+            self.shipyards: dict[str, Any] = {"OLD-SY": {"symbol": "OLD-SY"}}
+            self.constructions: dict[str, Any] = {"OLD-CON": {"symbol": "OLD-CON"}}
+            self.contracts: list[dict[str, Any]] = []
+            self.waypoints: dict[str, list[dict[str, Any]]] = {}
+
+        async def refresh_all(self) -> None:
+            nonlocal refresh_all_calls
+            refresh_all_calls += 1
+            self.contracts = [{"id": "c-new"}]
+            self.waypoints = {
+                "X1-SYS": [
+                    {"symbol": "X1-M1", "type": "PLANET", "traits": [{"symbol": "MARKETPLACE"}]},
+                    {"symbol": "X1-S1", "type": "ORBITAL_STATION", "traits": [{"symbol": "SHIPYARD"}]},
+                    {"symbol": "X1-AST", "type": "ASTEROID", "traits": []},
+                    {"symbol": "X1-GATE", "type": "JUMP_GATE", "traits": []},
+                ]
+            }
+
+        async def refresh_waypoint_details(self, sys_sym: str, wp_sym: str) -> None:
+            refreshed_details.append((sys_sym, wp_sym))
+            if wp_sym == "X1-M1":
+                self.markets[wp_sym] = {"symbol": wp_sym}
+            elif wp_sym == "X1-S1":
+                self.shipyards[wp_sym] = {"symbol": wp_sym}
+
+    store = _MockStore()
+    summary = await resync_all(store)
+
+    assert refresh_all_calls == 1
+    assert "OLD-MKT" not in store.markets
+    assert "OLD-SY" not in store.shipyards
+    assert "OLD-CON" not in store.constructions
+    assert refreshed_details == [
+        ("X1-SYS", "X1-M1"),
+        ("X1-SYS", "X1-S1"),
+        ("X1-SYS", "X1-GATE"),
+    ]
+    assert summary == {
+        "systems": 1,
+        "waypoints": 4,
+        "markets": 1,
+        "shipyards": 1,
+        "contracts": 1,
+    }
+
+
+

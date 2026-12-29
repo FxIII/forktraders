@@ -30,6 +30,7 @@ from forktraders_tui.procedures.lib.nav import (
     plan_in_transit_speedup,
     refuel_if_needed,
 )
+from forktraders_tui.procedures.lib.sync import resync_all
 
 __all__ = [
     "RouteLeg",
@@ -54,6 +55,7 @@ __all__ = [
     "plan_fastest_route",
     "plan_in_transit_speedup",
     "refuel_if_needed",
+    "resync_all",
     "sell_cargo",
     "sellable_cargo",
 ]

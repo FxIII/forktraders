@@ -337,6 +337,20 @@ class SectorRadar(Horizontal):
         table.add_columns("SYMBOL", "TYPE", "COORDS", "DIST", "TRAITS")
         self._render_map()
 
+    def on_resize(self) -> None:
+        if not self.is_mounted:
+            return
+        if self._waypoints:
+            page_size = self._effective_page_size()
+            total_pages = max(1, math.ceil(len(self._waypoints) / page_size))
+            self._page = min(self._page, total_pages - 1)
+            self._update_waypoints_header(total_pages)
+            ship_x, ship_y = self._active_ship_coords()
+            if self._table_signature is None or self._table_signature[6] != page_size:
+                self._table_signature = None
+                self._rebuild_table(ship_x, ship_y)
+        self._render_map()
+
     def _effective_page_size(self) -> int:
         if self._page_size is not None and self._page_size > 0:
             return self._page_size
@@ -465,6 +479,7 @@ class SectorRadar(Horizontal):
         sig = (
             self._system_symbol,
             tuple(str(w.get("symbol") or "") for w in self._waypoints),
+            self._selected_ship,
             ship_x,
             ship_y,
             self._page,

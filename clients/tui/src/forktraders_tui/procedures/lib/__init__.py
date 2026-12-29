@@ -14,6 +14,8 @@ from forktraders_tui.procedures.lib.mining import (
     pick_best_survey,
 )
 from forktraders_tui.procedures.lib.nav import (
+    RouteLeg,
+    RoutePlan,
     SpeedupPlan,
     choose_flight_mode,
     distance,
@@ -23,11 +25,15 @@ from forktraders_tui.procedures.lib.nav import (
     estimate_fuel,
     find_nearest_refuel,
     navigate_with_recovery,
+    plan_burn_route,
+    plan_fastest_route,
     plan_in_transit_speedup,
     refuel_if_needed,
 )
 
 __all__ = [
+    "RouteLeg",
+    "RoutePlan",
     "SpeedupPlan",
     "cargo_free",
     "choose_flight_mode",
@@ -44,6 +50,8 @@ __all__ = [
     "navigate_with_recovery",
     "pick_best_asteroid",
     "pick_best_survey",
+    "plan_burn_route",
+    "plan_fastest_route",
     "plan_in_transit_speedup",
     "refuel_if_needed",
     "sell_cargo",

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timezone
+import heapq
 import math
 from typing import TYPE_CHECKING, Any
 
@@ -29,6 +30,27 @@ class SpeedupPlan:
     wait_seconds: float
     remaining_distance: float
     estimated_extra_fuel: int
+
+
+@dataclass(frozen=True, slots=True)
+class RouteLeg:
+    """Single hop in a planned multi-stop route."""
+
+    from_waypoint: str
+    to_waypoint: str
+    flight_mode: str
+    duration_seconds: int
+    fuel_cost: int
+
+
+@dataclass(frozen=True, slots=True)
+class RoutePlan:
+    """Fastest route result with waypoints, estimated final fuel, and total time."""
+
+    waypoints: list[str]
+    estimated_final_fuel: int
+    estimated_seconds: float
+    legs: tuple[RouteLeg, ...] = ()
 
 
 def _parse_iso(value: Any) -> datetime | None:
@@ -309,3 +331,200 @@ async def navigate_with_recovery(
 
     ctx.schedule_after(plan.wait_seconds, _do_speedup)
     return plan
+
+
+def _can_refuel_at(
+    wp: dict[str, Any],
+    markets: dict[str, dict[str, Any]] | None,
+) -> bool:
+    sym = str(wp.get("symbol") or "")
+    if markets and sym in markets:
+        return _market_sells_fuel(markets[sym])
+    traits = {
+        str(t.get("symbol") or "")
+        for t in wp.get("traits", [])
+        if isinstance(t, dict)
+    }
+    return bool(traits & _REFUEL_TRAITS)
+
+
+def _run_route_dijkstra(
+    ship: dict[str, Any],
+    waypoints: list[dict[str, Any]],
+    target_waypoint: str,
+    *,
+    modes: tuple[str, ...],
+    markets: dict[str, dict[str, Any]] | None = None,
+    origin_waypoint: str | None = None,
+    initial_fuel: int | None = None,
+    refuel_overhead_seconds: float = 2.0,
+) -> RoutePlan | None:
+    """Find the fastest route across `modes` (preferring faster mode per edge)."""
+    start_sym = origin_waypoint or str(ship.get("nav", {}).get("waypointSymbol") or "")
+    if not start_sym or not target_waypoint:
+        return None
+
+    fuel = ship.get("fuel", {}) if isinstance(ship.get("fuel"), dict) else {}
+    fuel_current = int(fuel.get("current") or 0) if initial_fuel is None else max(0, int(initial_fuel))
+    fuel_capacity = int(fuel.get("capacity") or 0)
+    engine_speed = int(ship.get("engine", {}).get("speed") or 30)
+
+    if start_sym == target_waypoint:
+        return RoutePlan(
+            waypoints=[],
+            estimated_final_fuel=fuel_current,
+            estimated_seconds=0.0,
+            legs=(),
+        )
+
+    wp_by_sym = {str(w.get("symbol") or ""): w for w in waypoints if w.get("symbol")}
+    if start_sym not in wp_by_sym or target_waypoint not in wp_by_sym:
+        return None
+
+    if fuel_capacity <= 0:
+        dist = distance(wp_by_sym[start_sym], wp_by_sym[target_waypoint])
+        mode = modes[0]
+        dur = estimate_duration(dist, engine_speed, mode)
+        return RoutePlan(
+            waypoints=[target_waypoint],
+            estimated_final_fuel=0,
+            estimated_seconds=float(dur),
+            legs=(RouteLeg(start_sym, target_waypoint, mode, dur, 0),),
+        )
+
+    refuel_syms = {
+        sym for sym, wp in wp_by_sym.items() if _can_refuel_at(wp, markets)
+    }
+    candidate_nodes = sorted(refuel_syms | {target_waypoint})
+
+    # State: (waypoint_symbol, refueled_at_start_flag)
+    start_state = (start_sym, False)
+    best_cost: dict[tuple[str, bool], float] = {start_state: 0.0}
+    parent: dict[tuple[str, bool], tuple[tuple[str, bool], RouteLeg | None] | None] = {
+        start_state: None
+    }
+    remaining_fuel_at: dict[tuple[str, bool], int] = {start_state: fuel_current}
+    heap: list[tuple[float, str, bool]] = [(0.0, start_sym, False)]
+
+    while heap:
+        cost, cur_sym, refueled_here = heapq.heappop(heap)
+        state = (cur_sym, refueled_here)
+        if cost > best_cost.get(state, math.inf):
+            continue
+        if cur_sym == target_waypoint:
+            legs: list[RouteLeg] = []
+            cursor: tuple[str, bool] | None = state
+            while cursor is not None and cursor != start_state:
+                step = parent.get(cursor)
+                if step is None:
+                    break
+                prev_state, leg = step
+                if leg is not None:
+                    legs.append(leg)
+                cursor = prev_state
+            legs.reverse()
+            return RoutePlan(
+                waypoints=[leg.to_waypoint for leg in legs],
+                estimated_final_fuel=remaining_fuel_at[state],
+                estimated_seconds=cost,
+                legs=tuple(legs),
+            )
+
+        cur_wp = wp_by_sym[cur_sym]
+        if cur_sym == start_sym and not refueled_here and cur_sym in refuel_syms:
+            next_state = (start_sym, True)
+            next_cost = cost + refuel_overhead_seconds
+            if next_cost < best_cost.get(next_state, math.inf):
+                best_cost[next_state] = next_cost
+                parent[next_state] = (state, None)
+                remaining_fuel_at[next_state] = fuel_capacity
+                heapq.heappush(heap, (next_cost, start_sym, True))
+
+        avail_fuel = fuel_capacity if (cur_sym != start_sym or refueled_here) else fuel_current
+
+        for nxt_sym in candidate_nodes:
+            if nxt_sym == cur_sym:
+                continue
+            dist = distance(cur_wp, wp_by_sym[nxt_sym])
+            chosen_mode: str | None = None
+            chosen_cost = 0
+            chosen_dur = 0
+            for mode in modes:
+                needed = estimate_fuel(dist, mode, fuel_capacity=fuel_capacity)
+                if needed <= avail_fuel:
+                    dur = estimate_duration(dist, engine_speed, mode)
+                    if chosen_mode is None or dur < chosen_dur:
+                        chosen_mode = mode
+                        chosen_cost = needed
+                        chosen_dur = dur
+            if chosen_mode is None:
+                continue
+
+            leg_time = float(chosen_dur)
+            if nxt_sym != target_waypoint:
+                leg_time += refuel_overhead_seconds
+            nxt_state = (nxt_sym, False)
+            nxt_cost = cost + leg_time
+            if nxt_cost < best_cost.get(nxt_state, math.inf):
+                best_cost[nxt_state] = nxt_cost
+                parent[nxt_state] = (
+                    state,
+                    RouteLeg(cur_sym, nxt_sym, chosen_mode, chosen_dur, chosen_cost),
+                )
+                remaining_fuel_at[nxt_state] = avail_fuel - chosen_cost
+                heapq.heappush(heap, (nxt_cost, nxt_sym, False))
+
+    return None
+
+
+def plan_burn_route(
+    ship: dict[str, Any],
+    waypoints: list[dict[str, Any]],
+    target_waypoint: str,
+    *,
+    markets: dict[str, dict[str, Any]] | None = None,
+    origin_waypoint: str | None = None,
+    refuel_overhead_seconds: float = 2.0,
+) -> list[str] | None:
+    """Find the fastest pure-BURN route (with refuel stops if needed) to `target_waypoint`.
+
+    Returns the ordered list of waypoints to visit (`[stop1, ..., target_waypoint]`),
+    `[]` if already at `target_waypoint`, or `None` if no pure-BURN path exists.
+    """
+    plan = _run_route_dijkstra(
+        ship,
+        waypoints,
+        target_waypoint,
+        modes=("BURN",),
+        markets=markets,
+        origin_waypoint=origin_waypoint,
+        refuel_overhead_seconds=refuel_overhead_seconds,
+    )
+    return plan.waypoints if plan is not None else None
+
+
+def plan_fastest_route(
+    ship: dict[str, Any],
+    waypoints: list[dict[str, Any]],
+    target_waypoint: str,
+    *,
+    origin_waypoint: str | None = None,
+    initial_fuel: int | None = None,
+    markets: dict[str, dict[str, Any]] | None = None,
+    refuel_overhead_seconds: float = 2.0,
+) -> RoutePlan | None:
+    """Find the fastest route using `BURN` and `CRUISE` edges (with refuel stops if faster).
+
+    Returns a `RoutePlan(waypoints, estimated_final_fuel, estimated_seconds, legs)`,
+    or `None` if unreachable within `CRUISE`/`BURN` range.
+    """
+    return _run_route_dijkstra(
+        ship,
+        waypoints,
+        target_waypoint,
+        modes=("BURN", "CRUISE"),
+        markets=markets,
+        origin_waypoint=origin_waypoint,
+        initial_fuel=initial_fuel,
+        refuel_overhead_seconds=refuel_overhead_seconds,
+    )

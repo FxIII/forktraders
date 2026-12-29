@@ -267,3 +267,94 @@ def test_seed_default_procedures_does_not_overwrite_and_resolve_editor(
 
     monkeypatch.setenv("VISUAL", "nvim -u NONE")
     assert resolve_editor() == ["nvim", "-u", "NONE"]
+
+
+def test_plan_burn_route_finds_optimal_refuel_stops_or_none() -> None:
+    from forktraders_tui.procedures.lib import plan_burn_route
+
+    # Ship has fuel_capacity=100 -> max BURN leg is 50u.
+    # Direct A -> Target is 80u (unreachable in one BURN leg).
+    # Via F1 (40u + 40u) is reachable in 2 BURN legs.
+    # Via F2 (45u + 45u) is slower.
+    waypoints = [
+        {"symbol": "X1-A", "x": 0, "y": 0, "traits": []},
+        {"symbol": "X1-F1", "x": 40, "y": 0, "traits": [{"symbol": "FUEL_STATION"}]},
+        {"symbol": "X1-F2", "x": 40, "y": 20, "traits": [{"symbol": "MARKETPLACE"}]},
+        {"symbol": "X1-T", "x": 80, "y": 0, "traits": []},
+        {"symbol": "X1-FAR", "x": 300, "y": 0, "traits": []},
+    ]
+    ship = {
+        "symbol": "SHIP-1",
+        "nav": {"waypointSymbol": "X1-A"},
+        "fuel": {"current": 100, "capacity": 100},
+        "engine": {"speed": 30},
+    }
+
+    assert plan_burn_route(ship, waypoints, "X1-A") == []
+    assert plan_burn_route(ship, waypoints, "X1-F1") == ["X1-F1"]
+    assert plan_burn_route(ship, waypoints, "X1-T") == ["X1-F1", "X1-T"]
+    assert plan_burn_route(ship, waypoints, "X1-FAR") is None
+
+
+def test_plan_fastest_route_chooses_cruise_or_burn_refuel_and_tracks_fuel() -> None:
+    from forktraders_tui.procedures.lib import plan_fastest_route
+
+    # Ship has fuel_capacity=100, speed=10 (BURN ~12.5/10*d+15, CRUISE ~25/10*d+15).
+    # X1-A(0,0) -> X1-T(90,0):
+    #   Direct CRUISE = 90*2.5 + 15 = 240s (uses 90 fuel -> 10 left if initial_fuel=100)
+    #   Via X1-F1(45,0) in BURN = (45*1.25+15) + 2 + (45*1.25+15) = 71 + 2 + 71 = 144s (uses 90 fuel -> 10 left)
+    #   Via X1-F1(45,0) if initial_fuel=60: A->F1 in CRUISE (45 fuel, 128s) + 2s + F1->T in BURN (90 fuel, 71s) = 201s < 240s? Wait: 60 fuel cannot even CRUISE 90u directly!
+    waypoints = [
+        {"symbol": "X1-A", "x": 0, "y": 0, "traits": []},
+        {"symbol": "X1-F1", "x": 45, "y": 0, "traits": [{"symbol": "FUEL_STATION"}]},
+        {"symbol": "X1-T", "x": 90, "y": 0, "traits": []},
+        {"symbol": "X1-FAR", "x": 300, "y": 0, "traits": []},
+    ]
+    ship = {
+        "symbol": "SHIP-1",
+        "nav": {"waypointSymbol": "X1-A"},
+        "fuel": {"current": 100, "capacity": 100},
+        "engine": {"speed": 10},
+    }
+
+    # Already there
+    same = plan_fastest_route(ship, waypoints, "X1-A", initial_fuel=42)
+    assert same is not None
+    assert same.waypoints == []
+    assert same.estimated_final_fuel == 42
+
+    # 100 fuel -> 2x BURN via F1 is faster than 1x CRUISE direct, final fuel = 100 - 2*45 = 10
+    via_f1 = plan_fastest_route(ship, waypoints, "X1-T")
+    assert via_f1 is not None
+    assert via_f1.waypoints == ["X1-F1", "X1-T"]
+    assert via_f1.estimated_final_fuel == 10
+    assert [leg.flight_mode for leg in via_f1.legs] == ["BURN", "BURN"]
+
+    # With initial_fuel=60 and origin_waypoint="X1-A", A->F1 uses CRUISE (45 fuel), then refuels to 100 and BURNs to T (90 fuel -> 10 left)
+    low_fuel = plan_fastest_route(
+        ship,
+        waypoints,
+        "X1-T",
+        origin_waypoint="X1-A",
+        initial_fuel=60,
+    )
+    assert low_fuel is not None
+    assert low_fuel.waypoints == ["X1-F1", "X1-T"]
+    assert [leg.flight_mode for leg in low_fuel.legs] == ["CRUISE", "BURN"]
+    assert low_fuel.estimated_final_fuel == 10
+
+    # Short hop where direct CRUISE is faster than detouring to F1
+    waypoints_detour = [
+        {"symbol": "X1-A", "x": 0, "y": 0, "traits": []},
+        {"symbol": "X1-F1", "x": 0, "y": 40, "traits": [{"symbol": "FUEL_STATION"}]},
+        {"symbol": "X1-SHORT", "x": 35, "y": 0, "traits": []},
+    ]
+    direct_cruise = plan_fastest_route(ship, waypoints_detour, "X1-SHORT", initial_fuel=50)
+    assert direct_cruise is not None
+    assert direct_cruise.waypoints == ["X1-SHORT"]
+    assert direct_cruise.legs[0].flight_mode == "CRUISE"
+    assert direct_cruise.estimated_final_fuel == 15
+
+    assert plan_fastest_route(ship, waypoints, "X1-FAR") is None
+
+

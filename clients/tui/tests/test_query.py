@@ -144,3 +144,23 @@ def test_wrap_box_nested_lists_and_live_default_box() -> None:
     assert wrapped_ctx is live_ctx
     wrapped_ctx.flag = True
     assert live_ctx.flag is True
+
+
+def test_querylist_elementwise_comparison_between_two_querylists() -> None:
+    deliver = wrap_box(
+        [
+            {"tradeSymbol": "IRON_ORE", "unitsRequired": 100, "unitsFulfilled": 20},
+            {"tradeSymbol": "COPPER_ORE", "unitsRequired": 50, "unitsFulfilled": 50},
+        ]
+    )
+    mask_gt = deliver.unitsRequired > deliver.unitsFulfilled
+    assert isinstance(mask_gt, Mask)
+    assert mask_gt == [True, False]
+    assert deliver[mask_gt].tradeSymbol == ["IRON_ORE"]
+
+    assert deliver.unitsRequired.eq(deliver.unitsFulfilled) == [False, True]
+    assert (deliver.unitsRequired >= deliver.unitsFulfilled) == [True, True]
+
+    with pytest.raises(ValueError, match="QueryList length"):
+        _ = deliver.unitsRequired > QueryList([1])
+

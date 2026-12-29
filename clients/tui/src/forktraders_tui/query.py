@@ -96,21 +96,41 @@ class QueryList(BoxList):
             return super().__ne__(other)
         return Mask([item != other for item in self])
 
+    def _elementwise_cmp(self, other: Any, op: Callable[[Any, Any], bool]) -> Mask:
+        if isinstance(other, QueryList):
+            if len(self) != len(other):
+                raise ValueError(
+                    f"QueryList length {len(self)} does not match {len(other)}"
+                )
+            return Mask(
+                [
+                    a is not None and b is not None and op(a, b)
+                    for a, b in zip(self, other, strict=True)
+                ]
+            )
+        return Mask([item is not None and op(item, other) for item in self])
+
     def eq(self, other: object) -> Mask:
         """Element-wise equality comparison returning a `Mask`."""
+        if isinstance(other, QueryList):
+            if len(self) != len(other):
+                raise ValueError(
+                    f"QueryList length {len(self)} does not match {len(other)}"
+                )
+            return Mask([a == b for a, b in zip(self, other, strict=True)])
         return Mask([item == other for item in self])
 
     def __lt__(self, other: Any) -> Mask:
-        return Mask([item is not None and item < other for item in self])
+        return self._elementwise_cmp(other, lambda a, b: a < b)
 
     def __le__(self, other: Any) -> Mask:
-        return Mask([item is not None and item <= other for item in self])
+        return self._elementwise_cmp(other, lambda a, b: a <= b)
 
     def __gt__(self, other: Any) -> Mask:
-        return Mask([item is not None and item > other for item in self])
+        return self._elementwise_cmp(other, lambda a, b: a > b)
 
     def __ge__(self, other: Any) -> Mask:
-        return Mask([item is not None and item >= other for item in self])
+        return self._elementwise_cmp(other, lambda a, b: a >= b)
 
     def isin(self, values: Iterable[Any]) -> Mask:
         """Return a `Mask` where each element is in `values`."""

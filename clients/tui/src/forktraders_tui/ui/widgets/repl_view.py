@@ -21,6 +21,7 @@ from textual.message import Message
 from textual.widgets import RichLog, Static, TextArea
 
 from forktraders_tui.procedures import lib as proc_lib
+from forktraders_tui.procedures.fsm import _resolve_di_call
 from forktraders_tui.query import QueryList, wrap_box
 
 
@@ -198,8 +199,19 @@ class ReplView(Vertical):
             "pprint": pprint.pprint,
             "pformat": pprint.pformat,
             "lib": proc_lib,
+            "call": self.call_with_di,
             "reset": self.reset_namespace,
         }
+
+    def call_with_di(self, fn: Any, *args: Any, **kwargs: Any) -> Any:
+        """Invoke `fn` with live REPL scope Dependency Injection (sync or async)."""
+        call_args, call_kwargs = _resolve_di_call(
+            fn,
+            self._build_exec_namespace,
+            args,
+            kwargs,
+        )
+        return fn(*call_args, **call_kwargs)
 
     def reset_namespace(self) -> str:
         """Clear user-defined variables in the REPL namespace."""
@@ -235,7 +247,7 @@ class ReplView(Vertical):
         log.write("ForkTraders Python REPL (top-level await enabled)")
         log.write(
             "Live globals (Box/QueryList): ship, wp, wps, waypoints, agent, ships, markets, "
-            "shipyards, constructions, contracts | api, client, proc, ctx, store, runner, bus, lib, reset()"
+            "shipyards, constructions, contracts | api, client, proc, ctx, store, runner, bus, lib, call(), reset()"
         )
         log.write(
             "Focus: Esc esce dall'input (poi 1-6 cambia tab) | Enter esegue | "

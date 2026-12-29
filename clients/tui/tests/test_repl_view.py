@@ -201,3 +201,37 @@ async def test_repl_tab_focus_escape_and_tab_switch() -> None:
         await pilot.pause(0.05)
         assert app._active_tab == "ops-view"
         assert app.focused is not inp
+
+
+async def test_repl_call_helper_injects_live_scope() -> None:
+    from box import Box
+
+    ns_context = {
+        "ship": {"symbol": "SHIP-9"},
+        "contracts": [{"id": "c-1"}],
+        "markets": {"X1-A1": {"symbol": "X1-A1"}},
+        "ctx": Box({"count": 0}, default_box=True),
+    }
+    repl = ReplView(context_provider=lambda: ns_context)
+    exec_ns = repl._build_exec_namespace()
+
+    def sync_fn(ship, contracts, bonus=1):
+        return (ship.symbol, len(contracts), bonus)
+
+    async def async_fn(markets, ctx):
+        await asyncio.sleep(0)
+        ctx["count"] += 1
+        return list(markets.keys())
+
+    exec_ns["sync_fn"] = sync_fn
+    exec_ns["async_fn"] = async_fn
+
+    has_val, val, _, _ = await execute_repl_code("call(sync_fn, bonus=5)", exec_ns)
+    assert has_val is True
+    assert val == ("SHIP-9", 1, 5)
+
+    has_val, val, _, _ = await execute_repl_code("await call(async_fn)", exec_ns)
+    assert has_val is True
+    assert val == ["X1-A1"]
+    assert ns_context["ctx"]["count"] == 1
+

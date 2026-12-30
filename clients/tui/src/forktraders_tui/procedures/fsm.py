@@ -31,11 +31,10 @@ from forktraders_tui.procedures.lib import (
     ensure_docked,
     ensure_in_orbit,
     find_nearest_marketplace,
-    has_mount,
     is_stripped,
+    is_survey_valid,
     navigate_with_recovery,
     pick_best_asteroid,
-    pick_best_survey,
     refuel_if_needed,
     sell_cargo,
 )
@@ -851,19 +850,39 @@ class SpaceTradersFSM(YamlFSM):
         wp = self.api.current_waypoint
         if wp is not None and str(wp.get("type") or "") == "GAS_GIANT":
             await self.api.siphon()
-        elif has_mount(self.api.ship, "MOUNT_SURVEYOR"):
-            survey = pick_best_survey(self.ctx.surveys, self.api.waypoint_symbol, now=self.api.now)
-            if survey is None:
-                res = await self.api.survey()
-                surveys = (res or {}).get("surveys") if isinstance(res, dict) else None
-                if isinstance(surveys, list):
-                    self.ctx.surveys.extend(surveys)
+            self.ctx.cycles += 1
+            return "done"
+
+        harvesting_ctx = self.ctx.get("harvesting")
+        survey = harvesting_ctx.get("survey") if isinstance(harvesting_ctx, dict) else None
+        if isinstance(survey, dict) and survey:
+            if not is_survey_valid(survey, self.api.waypoint_symbol, now=self.api.now):
+                self._discard_survey(survey)
+            else:
+                res = await self.api.extract_survey(survey)
+                if res is None:
+                    self._discard_survey(survey)
+                    return "done"
+                self.ctx.cycles += 1
                 return "done"
-            await self.api.extract_survey(survey)
-        else:
-            await self.api.extract()
+
+        await self.api.extract()
         self.ctx.cycles += 1
         return "done"
+
+    def _discard_survey(self, survey: dict[str, Any]) -> None:
+        self.ctx.harvesting.survey = None
+        surveys_map = getattr(self.api, "surveys", None)
+        if not isinstance(surveys_map, dict):
+            return
+        bucket = surveys_map.get(self.api.waypoint_symbol)
+        if not isinstance(bucket, list):
+            return
+        sig = survey.get("signature")
+        if sig:
+            bucket[:] = [s for s in bucket if s.get("signature") != sig]
+        else:
+            bucket[:] = [s for s in bucket if s is not survey]
 
     async def selling(self) -> str:
         await sell_cargo(self.api)

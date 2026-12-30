@@ -420,3 +420,68 @@ async def test_yaml_fsm_dependency_injection_and_live_store_updates() -> None:
     assert fsm.ctx.systems == ["X1-TEST"]
 
     await runner.shutdown()
+
+
+async def test_harvesting_uses_ctx_survey_and_clears_invalid() -> None:
+    from datetime import datetime, timedelta, timezone
+    from unittest.mock import AsyncMock
+
+    from box import Box
+
+    from forktraders_tui.procedures.fsm import SpaceTradersFSM
+
+    class HarvestFSM(SpaceTradersFSM):
+        """
+        initial: harvesting
+        transitions:
+          - harvesting - done -> harvesting
+        """
+
+        name = "harvest_test"
+
+    fsm = HarvestFSM()
+    api = AsyncMock()
+    api.waypoint_symbol = "X1-TEST-A1"
+    api.current_waypoint = {"symbol": "X1-TEST-A1", "type": "ASTEROID"}
+    api.ship = {"symbol": "MINER-1", "nav": {"status": "IN_ORBIT", "waypointSymbol": "X1-TEST-A1"}}
+    api.now = datetime(2026, 12, 30, 12, 0, 0, tzinfo=timezone.utc)
+    api.extract = AsyncMock(return_value={"extraction": {}})
+    api.extract_survey = AsyncMock(return_value={"extraction": {}})
+
+    fsm.api = api
+    fsm.ctx = Box({"cycles": 0}, default_box=True)
+
+    # 1. Default: no ctx.harvesting.survey -> extract()
+    assert await fsm.harvesting() == "done"
+    api.extract.assert_awaited_once()
+    api.extract_survey.assert_not_awaited()
+    assert fsm.ctx.cycles == 1
+
+    # 2. Valid ctx.harvesting.survey -> extract_survey(survey)
+    future_exp = (api.now + timedelta(minutes=10)).isoformat()
+    valid_survey = {"signature": "sig-1", "symbol": "X1-TEST-A1", "expiration": future_exp, "deposits": []}
+    other_survey = {"signature": "sig-2", "symbol": "X1-TEST-A1", "expiration": future_exp, "deposits": []}
+    api.surveys = {"X1-TEST-A1": [valid_survey, other_survey]}
+    fsm.ctx.harvesting.survey = valid_survey
+    assert await fsm.harvesting() == "done"
+    api.extract_survey.assert_awaited_once_with(valid_survey)
+    assert fsm.ctx.cycles == 2
+    assert fsm.ctx.harvesting.survey is not None
+
+    # 3. API failure (exhausted/non-existent survey) -> clears ctx.harvesting.survey = None & removes from pool
+    api.extract_survey.reset_mock()
+    api.extract_survey.return_value = None
+    assert await fsm.harvesting() == "done"
+    api.extract_survey.assert_awaited_once_with(valid_survey)
+    assert fsm.ctx.harvesting.survey is None
+    assert fsm.ctx.cycles == 2
+    assert [s["signature"] for s in api.surveys["X1-TEST-A1"]] == ["sig-2"]
+
+    # 4. Expired ctx.harvesting.survey -> clears ctx.harvesting.survey = None and falls back to extract()
+    api.extract.reset_mock()
+    past_exp = (api.now - timedelta(minutes=1)).isoformat()
+    fsm.ctx.harvesting.survey = {"signature": "sig-old", "symbol": "X1-TEST-A1", "expiration": past_exp, "deposits": []}
+    assert await fsm.harvesting() == "done"
+    assert fsm.ctx.harvesting.survey is None
+    api.extract.assert_awaited_once()
+    assert fsm.ctx.cycles == 3

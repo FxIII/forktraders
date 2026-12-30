@@ -247,7 +247,7 @@ class ReplView(Vertical):
         log.write("ForkTraders Python REPL (top-level await enabled)")
         log.write(
             "Live globals (Box/QueryList): ship, wp, wps, waypoints, agent, ships, markets, "
-            "shipyards, constructions, contracts | api, client, proc, ctx, store, runner, bus, lib, call(), reset()"
+            "shipyards, constructions, surveys, contracts | api, client, proc, ctx, store, runner, bus, lib, call(), reset()"
         )
         log.write(
             "Focus: Esc esce dall'input (poi 1-6 cambia tab) | Enter esegue | "

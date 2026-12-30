@@ -604,3 +604,31 @@ def test_sector_radar_fuel_reach_dimming() -> None:
     assert any("dim " in s for s in styles)
     assert "#426b5a" not in styles
 
+
+@pytest.mark.asyncio
+async def test_store_apply_surveys_drops_expired_and_deduplicates() -> None:
+    from datetime import datetime, timezone
+    from unittest.mock import MagicMock
+
+    from forktraders_tui.events import EventBus
+    from forktraders_tui.store import StateStore
+
+    now = datetime(2026, 12, 30, 14, 0, 0, tzinfo=timezone.utc)
+    store = StateStore(MagicMock(), EventBus(), clock=lambda: now)
+    store.surveys["X1-A1"] = [
+        {"signature": "expired-1", "symbol": "X1-A1", "expiration": "2026-12-30T13:59:00Z"},
+        {"signature": "active-1", "symbol": "X1-A1", "expiration": "2026-12-30T14:10:00Z"},
+    ]
+
+    await store._apply_action_result(
+        "SHIP-1",
+        {
+            "surveys": [
+                {"signature": "active-1", "symbol": "X1-A1", "expiration": "2026-12-30T14:10:00Z"},
+                {"signature": "active-2", "symbol": "X1-A1", "expiration": "2026-12-30T14:15:00Z"},
+            ]
+        },
+    )
+
+    assert [s["signature"] for s in store.surveys["X1-A1"]] == ["active-1", "active-2"]
+

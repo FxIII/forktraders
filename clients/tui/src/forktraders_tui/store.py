@@ -117,6 +117,7 @@ class StateStore:
         self.markets: Box = Box()
         self.shipyards: Box = Box()
         self.constructions: Box = Box()
+        self.surveys: Box = Box()
         self.contracts: QueryList = QueryList()
         self.selected_ship_symbol: str | None = None
         self.selected_waypoint_symbol: str | None = None
@@ -736,6 +737,30 @@ class StateStore:
 
             if ship_changed:
                 await self.event_bus.publish(ShipUpdated(ship_symbol=ship_symbol, ship=ship))
+
+        if isinstance(data.get("surveys"), list):
+            if not isinstance(self.surveys, Box):
+                self.surveys = wrap_box(self.surveys) if isinstance(self.surveys, dict) else Box()
+            now_dt = self.now()
+            for raw_survey in data["surveys"]:
+                if not isinstance(raw_survey, dict):
+                    continue
+                wp_sym = raw_survey.get("symbol")
+                sig = raw_survey.get("signature")
+                if not isinstance(wp_sym, str) or not wp_sym:
+                    continue
+                bucket = self.surveys.get(wp_sym)
+                if not isinstance(bucket, QueryList):
+                    bucket = wrap_box(bucket) if isinstance(bucket, list) else QueryList()
+                    self.surveys[wp_sym] = bucket
+                # Drop expired surveys from the bucket as new ones arrive
+                bucket[:] = [
+                    s for s in bucket
+                    if (exp_dt := _parse_iso_datetime(s.get("expiration"))) is None or exp_dt > now_dt
+                ]
+                if sig and any(s.get("signature") == sig for s in bucket):
+                    continue
+                bucket.append(wrap_box(raw_survey))
 
         if isinstance(data.get("agent"), dict):
             if isinstance(self.agent, Box):

@@ -49,6 +49,7 @@ SCOPE_KEYS: frozenset[str] = frozenset(
         "markets",
         "shipyards",
         "constructions",
+        "surveys",
         "contracts",
         "store",
         "bus",
@@ -216,6 +217,14 @@ class ProcedureContext:
         return self._store.constructions
 
     @property
+    def surveys(self) -> dict[str, list[dict[str, Any]]]:
+        """Live `Box` of cached surveys keyed by waypoint symbol."""
+        raw = getattr(self._store, "surveys", None)
+        if not isinstance(raw, Box):
+            self._store.surveys = _ensure_live_box(raw)
+        return self._store.surveys
+
+    @property
     def contracts(self) -> list[dict[str, Any]]:
         """Live `QueryList` of cached agent contracts."""
         if not isinstance(self._store.contracts, QueryList):
@@ -267,6 +276,7 @@ class ProcedureContext:
             "markets": self.markets,
             "shipyards": self.shipyards,
             "constructions": self.constructions,
+            "surveys": self.surveys,
             "contracts": self.contracts,
             "store": self._store,
             "bus": self._event_bus,
